@@ -5,20 +5,32 @@ object provides `to_dict()` and `to_json(indent: int | None = None)`.
 
 ## Loading
 
-### `fission.load(path, options=None) -> Binary`
+### `fission.load(path, options=None, load_options=None) -> Binary`
 
 Read `path` and create an analysis session. Packed binaries that can be
 unpacked statically (for example UPX) are analysed using the unpacked image,
-matching the CLI; set `AnalysisOptions.no_unpack=True` to disable this. Missing
+matching the CLI; set `LoadOptions(no_unpack=True)` to disable this. Missing
 or damaged SLEIGH/Ghidra resources raise `BinaryLoadError`.
 
-### `fission.load_bytes(data, name="memory.bin", options=None) -> Binary`
+### `fission.load_bytes(data, name="memory.bin", options=None, load_options=None) -> Binary`
 
 Create a session from `bytes`, `bytearray`, or `memoryview`.
 
-### `Binary.from_file(path, options=None)` / `Binary.from_bytes(data, name=..., options=None)`
+### `Binary.from_file(path, options=None, load_options=None)` / `Binary.from_bytes(data, name=..., options=None, load_options=None)`
 
 Equivalent static constructors.
+
+### `LoadOptions`
+
+Load-time settings that cannot be changed after a session exists:
+
+```python
+LoadOptions(no_unpack=False)
+```
+
+`no_unpack` disables static unpacking of packed images. The options used to
+open a session are available through `Binary.load_options` read-only metadata.
+Runtime settings live on `AnalysisOptions`.
 
 ### `AnalysisSession`
 
@@ -38,9 +50,10 @@ caches — the analysis session. Handles can be shared across threads.
 | `options` | `AnalysisOptions` | Copy of current options (replace with `set_options`) |
 | `set_options(options)` | | Replace options and clear derived caches |
 | `is_closed` | `bool` | Whether `close()` or context exit closed the session |
+| `load_options` | `LoadOptions` | Load-time options used for this session |
 | `clear_cache()` | | Drop derived caches, keep the session open |
-| `close()` | | Drop caches and reject further analysis (`BinaryClosedError`) |
-| `cache_info()` | `CacheInfo` | Cache entry/byte counts, hit/miss stats and limits |
+| `close()` | | Release caches/metadata/binary reference and reject new work |
+| `cache_info()` | `CacheInfo` | Cache counts, hit/miss stats, limits and release state |
 | `info()` | `BinaryInfo` | Binary/architecture metadata |
 | `sections()` | `list[Section]` | Sections |
 | `functions()` | `list[Function]` | Functions in address order |
@@ -63,17 +76,33 @@ or an object with `.address`. `decompile` on an address inside a mapped
 section but not starting a known function renders a synthetic `sub_<addr>`
 function like the CLI. Unmapped addresses raise `InvalidAddressError`.
 
-`Binary` is a context manager. `__exit__` calls `close()`, clearing all
-caches and causing subsequent operations on any Python handle to raise
-`BinaryClosedError`. `cache_info()` remains callable after close to inspect the
-closed state. Calling `close()` repeatedly is safe.
+`Binary` is a context manager. `__exit__` calls `close()`.
+
+### Close / in-flight operation policy
+
+- `close()` marks the session closed immediately, clears all derived caches
+  and cached metadata, and drops the session's reference to `LoadedBinary`.
+  Once no in-flight operation holds a temporary binary snapshot, the binary
+  memory is released; Python handles to a closed session retain only small
+  path/size/load-option metadata.
+- New operations on any Python handle to a closed session raise
+  `BinaryClosedError`.
+- An operation that already captured its `(binary, generation, options)`
+  snapshot when `close()` was called is allowed to finish normally. Its result
+  is valid but is not inserted into caches, because closing bumps the cache
+  generation.
+- `close()` does not cancel running work; it is safe to call repeatedly.
+- `cache_info()` and `load_options` remain inspectable after close;
+  `cache_info().binary_released` reports whether the session dropped its
+  `LoadedBinary` reference.
 
 ## `CacheInfo`
 
-`closed`, `functions_cached`, `facts_cached`, `ir_entries`, `ir_bytes`,
-`ir_hits`, `ir_misses`, `decompilation_entries`, `decompilation_bytes`,
-`decompilation_hits`, `decompilation_misses`, `estimated_bytes`, `max_entries`,
-`max_bytes`. Provides `to_dict()` and `to_json(indent=None)`.
+`closed`, `binary_released`, `functions_cached`, `facts_cached`, `ir_entries`,
+`ir_bytes`, `ir_hits`, `ir_misses`, `decompilation_entries`,
+`decompilation_bytes`, `decompilation_hits`, `decompilation_misses`,
+`estimated_bytes`, `max_entries`, `max_bytes`. Provides `to_dict()` and
+`to_json(indent=None)`.
 
 ## `AnalysisOptions`
 
@@ -90,13 +119,17 @@ AnalysisOptions(
     cache_ir=True,
     cache_facts=True,
     cache_decompilation=True,
-    no_unpack=False,
     timeout_ms=None,                # alias for decompile_timeout_ms
     language=None,                  # alias for output_language
     max_cache_entries=256,          # None = unlimited entries
     max_cache_bytes=67_108_864,     # approximate combined byte budget; None = unlimited
+    max_parallel_decompilations=None,  # None = dedicated pool size
 )
 ```
+
+- `max_parallel_decompilations` caps concurrent jobs in parallel batch
+  decompilation (the dedicated worker pool size is bounded by available CPU
+  parallelism or `FISSION_RUST_DECOMP_WORKERS`).
 
 - `timeout_ms` aliases `decompile_timeout_ms` and `language` aliases
   `output_language`, both in the constructor and as properties.
@@ -107,6 +140,10 @@ AnalysisOptions(
 - Use `Binary.set_options()` to update options on a loaded session; this
   increments the session generation and clears caches so concurrent in-flight
   results cannot populate a stale cache.
+- Each operation captures one `(binary, generation, options)` snapshot at
+  start. Its result reflects exactly that snapshot; if options change while it
+  runs, its result is returned but not cached. No operation observes a mix of
+  old and new option values.
 
 ## Result models
 

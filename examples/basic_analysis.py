@@ -23,7 +23,9 @@ def main() -> int:
     print(f"Format:     {info.format} ({info.arch}, {info.bits}-bit)")
     print(f"Entry:      {info.entry}")
     print(f"Image base: {info.image_base_hex}")
-    print(f"Functions:  {info.function_count} ({info.import_count} imports, {info.export_count} exports)")
+    print(
+        f"Functions:  {info.function_count} ({info.import_count} imports, {info.export_count} exports)"
+    )
 
     functions = binary.functions()
     if not functions:

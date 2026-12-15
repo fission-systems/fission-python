@@ -16,8 +16,8 @@ from ._native import (
     BasicBlock,
     Binary,
     BinaryInfo,
-    CFGEdge,
     CacheInfo,
+    CFGEdge,
     ControlFlowGraph,
     Decompilation,
     FrameSlot,
@@ -27,6 +27,7 @@ from ._native import (
     Global,
     Instruction,
     LineMapping,
+    LoadOptions,
     PcodeOp,
     Section,
     Symbol,
@@ -43,10 +44,10 @@ from .exceptions import (
     DisassemblyError,
     FissionError,
     FunctionNotFoundError,
-    IRGenerationError,
     InternalError,
     InvalidAddressError,
     InvalidOptionError,
+    IRGenerationError,
     SerializationError,
 )
 
@@ -58,23 +59,32 @@ __engine_version__: str = _native.ENGINE_VERSION
 AnalysisSession = Binary
 
 
-def load(path: str | PathLike[str], options: AnalysisOptions | None = None) -> Binary:
+def load(
+    path: str | PathLike[str],
+    options: AnalysisOptions | None = None,
+    load_options: LoadOptions | None = None,
+) -> Binary:
     """Load and analyse a binary from *path*."""
-    return _native.load_binary(path, options)
+    return _native.load_binary(path, options, load_options)
 
 
-def load_binary(path: str | PathLike[str], options: AnalysisOptions | None = None) -> Binary:
+def load_binary(
+    path: str | PathLike[str],
+    options: AnalysisOptions | None = None,
+    load_options: LoadOptions | None = None,
+) -> Binary:
     """Load and analyse a binary from *path* (alias of :func:`load`)."""
-    return _native.load_binary(path, options)
+    return _native.load_binary(path, options, load_options)
 
 
 def load_bytes(
     data: bytes | bytearray | memoryview,
     name: str = "memory.bin",
     options: AnalysisOptions | None = None,
+    load_options: LoadOptions | None = None,
 ) -> Binary:
     """Load and analyse a binary already held in memory."""
-    return Binary.from_bytes(bytes(data), name, options)
+    return Binary.from_bytes(bytes(data), name, options, load_options)
 
 
 def parse_address(value: int | str | Any) -> int:
@@ -93,48 +103,49 @@ def engine_version() -> str:
 
 
 __all__ = [
-    "__version__",
     "ENGINE_VERSION",
-    "__engine_version__",
+    "AnalysisError",
     "AnalysisOptions",
     "AnalysisSession",
-    "Binary",
-    "BinaryInfo",
-    "CacheInfo",
-    "Section",
-    "Function",
-    "FunctionIterator",
-    "Symbol",
-    "Instruction",
-    "Varnode",
-    "PcodeOp",
+    "AnalysisTimeoutError",
     "BasicBlock",
-    "FunctionIR",
+    "Binary",
+    "BinaryClosedError",
+    "BinaryInfo",
+    "BinaryLoadError",
     "CFGEdge",
+    "CacheInfo",
+    "CancelledError",
     "ControlFlowGraph",
     "Decompilation",
-    "Variable",
-    "LineMapping",
-    "Global",
+    "DecompilationError",
+    "DisassemblyError",
+    "FissionError",
     "FrameSlot",
+    "Function",
+    "FunctionIR",
+    "FunctionIterator",
+    "FunctionNotFoundError",
+    "Global",
+    "IRGenerationError",
+    "Instruction",
+    "InternalError",
+    "InvalidAddressError",
+    "InvalidOptionError",
+    "LineMapping",
+    "LoadOptions",
+    "PcodeOp",
+    "Section",
+    "SerializationError",
+    "Symbol",
+    "Variable",
+    "Varnode",
+    "__engine_version__",
+    "__version__",
+    "engine_version",
     "load",
     "load_binary",
     "load_bytes",
     "parse_address",
     "version",
-    "engine_version",
-    "FissionError",
-    "BinaryLoadError",
-    "BinaryClosedError",
-    "AnalysisError",
-    "InvalidAddressError",
-    "FunctionNotFoundError",
-    "DisassemblyError",
-    "IRGenerationError",
-    "DecompilationError",
-    "AnalysisTimeoutError",
-    "CancelledError",
-    "SerializationError",
-    "InvalidOptionError",
-    "InternalError",
 ]

@@ -2,6 +2,7 @@
 /dist/
 /.venv/
 /.ci-venv/
+/.venv-ci/
 __pycache__/
 *.py[cod]
 .pytest_cache/

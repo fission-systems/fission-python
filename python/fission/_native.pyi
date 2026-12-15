@@ -1,8 +1,10 @@
-from __future__ import annotations
-
 import builtins
 import os
-from typing import Any, Iterator
+from collections.abc import Iterator
+from types import TracebackType
+from typing import Any
+
+from typing_extensions import Self
 
 __version__: str
 ENGINE_VERSION: str
@@ -22,10 +24,21 @@ class SerializationError(FissionError): ...
 class InvalidOptionError(FissionError): ...
 class InternalError(FissionError): ...
 
-def load_binary(path: str | os.PathLike[str], options: AnalysisOptions | None = None) -> Binary: ...
+def load_binary(
+    path: str | os.PathLike[str],
+    options: AnalysisOptions | None = None,
+    load_options: LoadOptions | None = None,
+) -> Binary: ...
 def parse_address_py(value: int | str | Any) -> int: ...
 def version() -> str: ...
 def engine_version() -> str: ...
+
+class LoadOptions:
+    no_unpack: bool
+    def __init__(self, no_unpack: bool = False) -> None: ...
+    def copy(self) -> LoadOptions: ...
+    def to_dict(self) -> dict[str, Any]: ...
+    def to_json(self, indent: int | None = None) -> str: ...
 
 class AnalysisOptions:
     include_nonuser_functions: bool
@@ -41,7 +54,7 @@ class AnalysisOptions:
     cache_ir: bool
     cache_facts: bool
     cache_decompilation: bool
-    no_unpack: bool
+    max_parallel_decompilations: int | None
     max_cache_entries: int | None
     max_cache_bytes: int | None
 
@@ -58,11 +71,11 @@ class AnalysisOptions:
         cache_ir: bool = True,
         cache_facts: bool = True,
         cache_decompilation: bool = True,
-        no_unpack: bool = False,
         timeout_ms: int | None = None,
         language: str | None = None,
         max_cache_entries: int | None = 256,
         max_cache_bytes: int | None = 67_108_864,
+        max_parallel_decompilations: int | None = None,
     ) -> None: ...
     def validate_py(self) -> None: ...
     def copy(self) -> AnalysisOptions: ...
@@ -72,15 +85,17 @@ class AnalysisOptions:
 class Binary:
     @staticmethod
     def from_file(
-        path: str | os.PathLike[str], options: AnalysisOptions | None = None
+        path: str | os.PathLike[str],
+        options: AnalysisOptions | None = None,
+        load_options: LoadOptions | None = None,
     ) -> Binary: ...
     @staticmethod
     def from_bytes(
         data: bytes | bytearray | memoryview,
         name: str = "memory.bin",
         options: AnalysisOptions | None = None,
+        load_options: LoadOptions | None = None,
     ) -> Binary: ...
-
     @property
     def path(self) -> str: ...
     @property
@@ -97,7 +112,8 @@ class Binary:
     def options(self) -> AnalysisOptions: ...
     @property
     def is_closed(self) -> bool: ...
-
+    @property
+    def load_options(self) -> LoadOptions: ...
     def set_options(self, options: AnalysisOptions) -> None: ...
     def clear_cache(self) -> None: ...
     def close(self) -> None: ...
@@ -136,15 +152,13 @@ class Binary:
         parallel: bool | None = None,
     ) -> list[Decompilation]: ...
     def ir(self, address: int | str | Any) -> FunctionIR: ...
-    def cfg(
-        self, address: int | str | Any, model: str | None = None
-    ) -> ControlFlowGraph: ...
-    def __enter__(self) -> Binary: ...
+    def cfg(self, address: int | str | Any, model: str | None = None) -> ControlFlowGraph: ...
+    def __enter__(self) -> Self: ...
     def __exit__(
         self,
         exc_type: type[BaseException] | None,
         exc_value: BaseException | None,
-        traceback: Any,
+        traceback: TracebackType | None,
     ) -> bool: ...
 
 class FunctionIterator(Iterator[Function]):
@@ -182,6 +196,7 @@ class BinaryInfo:
 
 class CacheInfo:
     closed: bool
+    binary_released: bool
     functions_cached: bool
     facts_cached: bool
     ir_entries: int

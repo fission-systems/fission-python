@@ -36,26 +36,48 @@ which point only this adapter module and `Cargo.toml` need to change.
    Ghidra data are compiled into the Rust engine and verified/unpacked on first
    use).
 3. Statically unpack packed images (`packers::unpack_static`) unless
-   `no_unpack` is set, recording provenance.
+   `LoadOptions.no_unpack` is set, recording provenance.
 4. Parse with `LoadedBinary::from_bytes`.
 5. Discover functions with `discover_functions_with_runtime`.
-6. Store the `LoadedBinary`, options and caches in the session.
+6. Store the `LoadedBinary`, runtime options, load options and caches in the
+   session.
+
+Load-time settings (`LoadOptions.no_unpack`) are fixed at construction and
+recorded in the session as read-only metadata; runtime `AnalysisOptions` are
+the only settings `set_options()` can replace.
 
 The session splits immutable data from mutable state:
 
-- `LoadedBinary`, path, input size and unpacked provenance are immutable and
-  read without locking, so independent analysis requests on the same session
-  run concurrently once the GIL is released.
-- `AnalysisOptions` is guarded by an `RwLock` and copied at the start of an
-  operation; the lock is never held during analysis.
+- The `LoadedBinary` is held in `RwLock<Option<LoadedBinary>>`; operations take
+  a cheap `Arc`-backed clone (`OperationSnapshot`) at start and then read the
+  binary without holding any session lock. Independent requests on the same
+  session therefore run concurrently after the GIL is released.
+- `AnalysisOptions` is guarded by an `RwLock` and copied into the operation
+  snapshot once at start; the lock is never held during analysis.
 - Derived caches (`functions`, `FactStore`, p-code IR, decompilations) live in
   one `Mutex<Caches>` held only for map lookups/insertions, never during
   decoding or decompilation.
-- A monotonic generation counter guards cache insertion: `set_options` and
-  `clear_cache` bump the generation, so an in-flight result computed with old
-  options cannot populate the new cache.
-- `close()` sets an atomic closed flag, bumps the generation and clears all
-  caches. `cache_info()` remains available to inspect the closed state.
+- A monotonic generation counter guards cache insertion: `set_options`,
+  `clear_cache` and `close` bump the generation while holding the cache lock,
+  so an in-flight result computed with old options cannot populate the new
+  cache. Every operation reflects the single options snapshot it captured.
+- `close()` sets an atomic closed flag, clears caches and cached metadata,
+  bumps the generation, and drops the session's `LoadedBinary` reference.
+  In-flight operations keep their temporary cheap binary clone and finish
+  normally (without caching); new operations raise `BinaryClosedError`.
+  `cache_info()` reports `binary_released` and remains available after close.
+
+## Decompiler worker pool
+
+Decompilation runs on a lazily initialized reusable Rayon thread pool with a
+32 MiB stack per worker (`FISSION_RUST_DECOMP_STACK_MB`, clamped 8–256 MiB) and
+a worker count from `FISSION_RUST_DECOMP_WORKERS` or available CPU parallelism
+(clamped 1–64). This avoids creating a fresh native thread per function while
+keeping the CLI's stack budget. Parallel batch decompilation is submitted to
+the same pool, and `AnalysisOptions.max_parallel_decompilations` caps concurrent
+jobs via a condvar permit limiter for memory- or CPU-constrained workloads.
+The pool is built without holding the GIL; worker panics are caught by the
+run/join boundary or the PyO3 guard and mapped to `InternalError`.
 
 ### Caches and limits
 
@@ -76,9 +98,9 @@ first. `CacheInfo` reports entries, estimated bytes, hit/miss counts and limits.
   `disassemble_function`, `decompile`, `decompile_many`, `decompile_all`, `ir`,
   `cfg`, `clear_cache`, `close`, bulk function/symbol queries) run inside
   `Python::detach`, releasing the GIL.
-- `decompile_all`/`decompile_many` use Rayon for independent functions, and
-  each decompilation runs on a dedicated worker thread with a 32 MiB stack
-  (`FISSION_RUST_DECOMP_STACK_MB`, clamped 8–256 MiB), matching the CLI.
+- `decompile_all`/`decompile_many` use the reusable worker pool described
+  above for independent functions; `max_parallel_decompilations` bounds
+  concurrent jobs.
 - Every Python entry point goes through `error::guard`, which wraps the Rust
   call in `catch_unwind`. Panics are converted to `InternalError`; they never
   propagate into the Python interpreter. Worker-thread panics in decompilation

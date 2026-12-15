@@ -20,18 +20,24 @@ pub mod types;
 
 use binary::Binary;
 use error::{SdkError, guard, register_exceptions};
-use types::{AnalysisOptions, parse_address};
+use types::{AnalysisOptions, LoadOptions, parse_address};
 
 /// Load a binary from a file path.
 #[pyfunction]
-#[pyo3(signature = (path, options=None))]
+#[pyo3(signature = (path, options=None, load_options=None))]
 fn load_binary(
     py: Python<'_>,
     path: PathBuf,
     options: Option<AnalysisOptions>,
+    load_options: Option<LoadOptions>,
 ) -> PyResult<Binary> {
     let options = options.unwrap_or_default();
-    py.detach(|| guard("load_binary", || Binary::load_file(path, options)))
+    let load_options = load_options.unwrap_or_default();
+    py.detach(|| {
+        guard("load_binary", || {
+            Binary::load_file(path, options, load_options)
+        })
+    })
 }
 
 /// Parse an address supplied as an integer, `0x`-prefixed hex string, or
@@ -59,6 +65,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     m.add_class::<Binary>()?;
     m.add_class::<binary::FunctionIterator>()?;
+    m.add_class::<LoadOptions>()?;
     m.add_class::<AnalysisOptions>()?;
     m.add_class::<types::BinaryInfo>()?;
     m.add_class::<types::Section>()?;

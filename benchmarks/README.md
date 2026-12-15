@@ -27,6 +27,11 @@ python benchmarks/bench_sdk.py tests/fixtures/elf_x64_ground_truth.elf \
     --cli /path/to/fission_cli --json > after.json
 ```
 
+Each JSON row includes `first_sec` alongside min/median/max: the first
+uncached decompile also includes lazy creation of the reusable decompiler
+worker pool, so a high first value that drops to the median demonstrates pool
+startup cost without per-task thread creation.
+
 Run with `maturin develop --release` so Python uses an optimized native build.
 CLI comparison uses `--cli`, `FISSION_CLI`, or `fission_cli` on `PATH`; it is
 reported as skipped if no CLI binary is available. Results depend on binary
