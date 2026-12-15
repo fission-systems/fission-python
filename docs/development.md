@@ -69,6 +69,23 @@ All Fission imports are confined to `src/engine.rs`, so moving to an upstream
 `fission-api` facade only requires changing that adapter and the dependency
 list.
 
+## Python API quality checks
+
+The CI `python-quality` job runs:
+
+```bash
+ruff check python tests examples benchmarks
+ruff format --check python tests examples benchmarks
+mypy python/fission
+pytest -q tests/test_native_api.py tests/test_public_api.py
+```
+
+`tests/test_native_api.py` parses `python/fission/_native.pyi` and compares it
+with the runtime extension module and its classes. `tests/test_public_api.py`
+compares the public exports and class members with `tests/api_manifest.json`;
+an intentional API change updates that manifest together with the stub, native
+classes, and docs.
+
 ## Packaging and CI
 
 `.github/workflows/ci.yml` covers:
@@ -76,11 +93,19 @@ list.
 - `rust`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
   `cargo test --locked`
 - `msrv`: `cargo check --locked --all-targets` on Rust 1.95.0
+- `python-quality`: `ruff check`, `ruff format --check`, `mypy` strict, and
+  native stub/public API contract tests
 - `python`: builds a release wheel with `maturin build --locked`, installs it
   with `pip` into a clean virtual environment, verifies `import fission` and
   runs `pytest` against the installed wheel on Linux, macOS and Windows for
   Python 3.9–3.13; uploads the built wheels
-- `sdist`: builds and uploads the source distribution
+- `sdist` / `sdist-install`: builds the source distribution and installs it
+  into a clean virtual environment to run the test suite against a source build
+
+`.github/workflows/release.yml` provides TestPyPI/PyPI Trusted Publishing and
+the release wheel matrix (Linux x86-64/AArch64, macOS Intel/Apple Silicon,
+Windows x64) plus sdist. See [`releasing.md`](releasing.md) for the one-time
+Trusted Publisher configuration and release procedure.
 
 Wheels are built as `abi3` for Python 3.9+, matching the `pyo3` features in
 `Cargo.toml`.

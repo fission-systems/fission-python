@@ -25,8 +25,14 @@ Rust; Python receives structured objects.
   analysis requests on the same session run concurrently.
 - **Lifecycle and bounded caches** — `close()`, `clear_cache()`, `cache_info()`
   and entry/byte cache limits are available; context manager exit closes the
-  session. Rust panics never unwind into Python and are converted to
+  session and `close()` releases the session's binary reference. Load-only
+  options (`LoadOptions.no_unpack`) are separated from runtime
+  `AnalysisOptions`. Rust panics never unwind into Python and are converted to
   `FissionError` subclasses.
+- **Reusable decompiler worker pool** — a lazily created large-stack pool
+  avoids per-function thread creation, supports
+  `AnalysisOptions.max_parallel_decompilations`, and preserves the CLI's
+  stack budget.
 - **Typing support** — includes `py.typed` and `_native.pyi` stubs.
 - **Serialization** — every result object provides `to_dict()` and
   `to_json(indent=...)`.
@@ -169,7 +175,9 @@ binary = fission.load(
     options=fission.AnalysisOptions(
         max_cache_entries=128,
         max_cache_bytes=32 * 1024 * 1024,
+        max_parallel_decompilations=4,
     ),
+    load_options=fission.LoadOptions(no_unpack=False),
 )
 binary.decompile("main")
 print(binary.cache_info().to_dict())
@@ -217,16 +225,18 @@ FissionError
 | `Binary.decompile(address=None, name=None)` | `Decompilation` |
 | `Binary.decompile_many(addresses)` | Decompile a list of addresses/names |
 | `Binary.decompile_all(limit=None, parallel=None)` | Decompile all discovered functions |
-| `AnalysisOptions` | Analysis options |
+| `AnalysisOptions` | Runtime analysis options |
+| `LoadOptions` | Load-time options (`no_unpack`) |
 | `fission.parse_address(value)` | Parse an `int`/`"0x..."` address |
 
 Every method that accepts an address supports `int`, a `"0x401000"` string,
 and objects with an `.address` attribute (`Function`, `Instruction`, etc.).
 
 See [`docs/api.md`](docs/api.md) for the full API reference,
-[`docs/architecture.md`](docs/architecture.md) for design, thread safety and
-caching, and [`docs/development.md`](docs/development.md) for the development
-workflow.
+[`docs/architecture.md`](docs/architecture.md) for session, caching, worker-pool
+and thread-safety design, [`docs/development.md`](docs/development.md) for the
+development workflow, and [`docs/releasing.md`](docs/releasing.md) for the
+TestPyPI/PyPI Trusted Publishing release process.
 
 ## Examples and benchmarks
 

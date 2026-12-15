@@ -47,6 +47,44 @@ jobs:
       - name: Check crate and tests on MSRV
         run: cargo check --locked --all-targets
 
+  python-quality:
+    name: Python lint, format, typing and API contract
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install tools and build extension in a virtual environment
+        shell: bash
+        run: |
+          python -m venv .venv-ci
+          source .venv-ci/bin/activate
+          python -m pip install --upgrade pip maturin ruff mypy pytest
+          maturin develop --locked
+      - name: Ruff lint
+        shell: bash
+        run: |
+          source .venv-ci/bin/activate
+          ruff check python tests examples benchmarks
+      - name: Ruff format check
+        shell: bash
+        run: |
+          source .venv-ci/bin/activate
+          ruff format --check python tests examples benchmarks
+      - name: Mypy strict
+        shell: bash
+        run: |
+          source .venv-ci/bin/activate
+          mypy python/fission
+      - name: Stub, public API contract and native API checks
+        shell: bash
+        run: |
+          source .venv-ci/bin/activate
+          pytest -q tests/test_native_api.py tests/test_public_api.py
+
   python:
     name: Python wheel (${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
@@ -100,3 +138,31 @@ jobs:
         with:
           name: sdist
           path: dist/*.tar.gz
+
+  sdist-install:
+    name: Install from sdist and test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build sdist
+        run: |
+          python -m pip install --upgrade pip maturin
+          maturin sdist --out dist
+      - name: Install sdist into a clean virtual environment
+        shell: bash
+        run: |
+          python -m venv .ci-venv
+          source .ci-venv/bin/activate
+          python -m pip install --upgrade pip pytest
+          python -m pip install --no-build-isolation dist/*.tar.gz
+          python -c "import fission; print(fission.__file__); print(fission.version(), fission.engine_version())"
+      - name: Run tests against sdist install
+        shell: bash
+        run: |
+          source .ci-venv/bin/activate
+          python -m pytest -q tests

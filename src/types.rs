@@ -110,7 +110,48 @@ pub(crate) fn parse_address(value: &Bound<'_, PyAny>) -> SdkResult<u64> {
     ))
 }
 
-/// Options controlling loading, decompilation, IR/CFG queries and caching.
+/// Options that affect loading only and cannot be changed after a session starts.
+#[pyclass(name = "LoadOptions", module = "fission._native")]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct LoadOptions {
+    /// Analyse packed files as-is instead of statically unpacking them.
+    #[pyo3(get, set)]
+    pub no_unpack: bool,
+}
+
+#[pymethods]
+impl LoadOptions {
+    #[new]
+    #[pyo3(signature = (no_unpack = false))]
+    fn new(no_unpack: bool) -> Self {
+        Self { no_unpack }
+    }
+
+    fn copy(&self) -> Self {
+        self.clone()
+    }
+
+    fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        value_to_py(py, self)
+    }
+
+    #[pyo3(signature = (indent=None))]
+    fn to_json(&self, indent: Option<usize>) -> PyResult<String> {
+        serialize_json(self, indent).map_err(SdkError::into_pyerr)
+    }
+
+    fn __repr__(&self) -> String {
+        format!("LoadOptions(no_unpack={})", self.no_unpack)
+    }
+
+    fn __eq__(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+/// Runtime options controlling decompilation, IR/CFG queries and caching.
+///
+/// Loading-only settings such as `no_unpack` live on [`LoadOptions`].
 #[pyclass(name = "AnalysisOptions", module = "fission._native")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AnalysisOptions {
@@ -148,9 +189,10 @@ pub struct AnalysisOptions {
     /// Keep decompilation results in the session cache.
     #[pyo3(get, set)]
     pub cache_decompilation: bool,
-    /// Analyse packed files as-is instead of statically unpacking them.
+    /// Maximum number of concurrent decompilation jobs; `None` uses the
+    /// dedicated worker pool size (normally available CPU parallelism).
     #[pyo3(get, set)]
-    pub no_unpack: bool,
+    pub max_parallel_decompilations: Option<usize>,
     /// Maximum number of entries kept in each derived-result cache.
     #[pyo3(get, set)]
     pub max_cache_entries: Option<usize>,
@@ -173,7 +215,7 @@ impl Default for AnalysisOptions {
             cache_ir: true,
             cache_facts: true,
             cache_decompilation: true,
-            no_unpack: false,
+            max_parallel_decompilations: None,
             max_cache_entries: Some(256),
             max_cache_bytes: Some(64 * 1024 * 1024),
         }
@@ -207,6 +249,11 @@ impl AnalysisOptions {
         {
             return Err(SdkError::InvalidOption(
                 "max_instructions must be greater than zero when set".to_string(),
+            ));
+        }
+        if self.max_parallel_decompilations == Some(0) {
+            return Err(SdkError::InvalidOption(
+                "max_parallel_decompilations must be greater than zero when set".to_string(),
             ));
         }
         if self.max_cache_entries == Some(0) {
@@ -248,11 +295,11 @@ impl AnalysisOptions {
         cache_ir = true,
         cache_facts = true,
         cache_decompilation = true,
-        no_unpack = false,
         timeout_ms = None,
         language = None,
         max_cache_entries = Some(256),
         max_cache_bytes = Some(67_108_864),
+        max_parallel_decompilations = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -267,11 +314,11 @@ impl AnalysisOptions {
         cache_ir: bool,
         cache_facts: bool,
         cache_decompilation: bool,
-        no_unpack: bool,
         timeout_ms: Option<u64>,
         language: Option<String>,
         max_cache_entries: Option<usize>,
         max_cache_bytes: Option<usize>,
+        max_parallel_decompilations: Option<usize>,
     ) -> Self {
         Self {
             include_nonuser_functions,
@@ -285,7 +332,7 @@ impl AnalysisOptions {
             cache_ir,
             cache_facts,
             cache_decompilation,
-            no_unpack,
+            max_parallel_decompilations,
             max_cache_entries,
             max_cache_bytes,
         }
@@ -711,6 +758,8 @@ pub struct CacheInfo {
     #[pyo3(get)]
     pub closed: bool,
     #[pyo3(get)]
+    pub binary_released: bool,
+    #[pyo3(get)]
     pub functions_cached: bool,
     #[pyo3(get)]
     pub facts_cached: bool,
@@ -751,8 +800,12 @@ impl CacheInfo {
 
     fn __repr__(&self) -> String {
         format!(
-            "CacheInfo(ir_entries={}, decompilation_entries={}, estimated_bytes={}, closed={})",
-            self.ir_entries, self.decompilation_entries, self.estimated_bytes, self.closed
+            "CacheInfo(ir_entries={}, decompilation_entries={}, estimated_bytes={}, closed={}, binary_released={})",
+            self.ir_entries,
+            self.decompilation_entries,
+            self.estimated_bytes,
+            self.closed,
+            self.binary_released
         )
     }
 }
@@ -811,6 +864,12 @@ mod tests {
             ..AnalysisOptions::default()
         };
         assert!(zero_bytes.validate().is_err());
+
+        let zero_parallel = AnalysisOptions {
+            max_parallel_decompilations: Some(0),
+            ..AnalysisOptions::default()
+        };
+        assert!(zero_parallel.validate().is_err());
     }
 
     #[test]

@@ -295,13 +295,20 @@ def test_address_parsing_and_options_serialization() -> None:
         cache_ir=False,
         cache_facts=False,
         cache_decompilation=False,
-        no_unpack=True,
         max_cache_entries=8,
         max_cache_bytes=4096,
+        max_parallel_decompilations=2,
     )
     assert json.loads(options.to_json())["output_language"] == "c"
-    assert options.to_dict()["no_unpack"] is True
+    assert options.to_dict()["max_parallel_decompilations"] == 2
     assert options.copy() == options
+    assert not hasattr(options, "no_unpack")
+
+    load_options = fission.LoadOptions(no_unpack=True)
+    assert load_options.to_dict() == {"no_unpack": True}
+    assert json.loads(load_options.to_json())["no_unpack"] is True
+    assert load_options.copy() == load_options
+    assert fission.LoadOptions().no_unpack is False
 
 
 def test_all_binary_formats(format_fixture: tuple[str, pathlib.Path]) -> None:

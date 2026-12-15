@@ -45,6 +45,7 @@ def measure(
     return {
         "name": name,
         "iterations": iterations,
+        "first_sec": round(samples[0], 6),
         "min_sec": round(min(samples), 6),
         "median_sec": round(statistics.median(samples), 6),
         "max_sec": round(max(samples), 6),
@@ -178,9 +179,7 @@ def measure_cli_vs_sdk(
                 "name": f"cli_vs_sdk_{name}",
                 "cli_median_sec": round(statistics.median(samples), 6),
                 "sdk_median_sec": sdk_row["median_sec"],
-                "overhead_ratio": round(
-                    sdk_row["median_sec"] / statistics.median(samples), 3
-                )
+                "overhead_ratio": round(sdk_row["median_sec"] / statistics.median(samples), 3)
                 if statistics.median(samples) > 0
                 else None,
                 "match": match,
@@ -237,9 +236,7 @@ def main() -> int:
             lambda: fission.load(binary_path).info().function_count,
         )
     )
-    rows.append(
-        measure("functions", args.iterations, lambda: len(loaded.functions()))
-    )
+    rows.append(measure("functions", args.iterations, lambda: len(loaded.functions())))
     rows.append(
         measure(
             "disassemble",
@@ -299,16 +296,16 @@ def main() -> int:
 
     result = loaded.decompile(target)
     rows.append(measure("serialize_to_dict", args.iterations, result.to_dict))
-    rows.append(measure("serialize_to_json", args.iterations, lambda: len(result.to_json(indent=2))))
+    rows.append(
+        measure("serialize_to_json", args.iterations, lambda: len(result.to_json(indent=2)))
+    )
     rows.append(measure_allocation("alloc_to_dict", result.to_dict))
     rows.append(measure_allocation("alloc_to_json", result.to_json))
 
     scaling = measure_thread_scaling(cold, addresses, thread_counts)
     cli_path = find_cli(args.cli)
     cli_rows = (
-        measure_cli_vs_sdk(cli_path, binary_path, loaded, args.iterations)
-        if cli_path
-        else []
+        measure_cli_vs_sdk(cli_path, binary_path, loaded, args.iterations) if cli_path else []
     )
     rss_after = peak_rss_bytes()
     rss_summary = {

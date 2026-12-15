@@ -1,11 +1,12 @@
 //! Decompilation and decompilation result objects.
 
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use pyo3::prelude::*;
 use rayon::prelude::*;
+use rayon::{ThreadPool, ThreadPoolBuilder};
 
-use crate::binary::BinaryInner;
+use crate::binary::{BinaryInner, OperationSnapshot};
 use crate::engine::{
     FactStore, FunctionInfo, LoadedBinary, RecoveredLineMapping, RecoveredVariable,
     RustSleighDecompileConfig, canonical_functions_sorted, decompile_with_rust_sleigh_with_facts,
@@ -400,9 +401,82 @@ fn decompile_stack_size() -> usize {
         * 1024
 }
 
-/// Run one render on a large-stack worker thread, matching the CLI's
-/// 32 MiB default. Deeply nested control flow can otherwise overflow a
-/// Python-created thread's smaller native stack.
+fn decompile_worker_count() -> usize {
+    std::env::var("FISSION_RUST_DECOMP_WORKERS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|count| count.get())
+                .unwrap_or(4)
+        })
+        .clamp(1, 64)
+}
+
+/// Lazily created reusable decompiler worker pool with large worker stacks.
+/// Keeping the pool alive avoids spawning a fresh native thread for each
+/// function; the 32 MiB default matches the CLI stack budget.
+fn decompile_pool() -> SdkResult<&'static ThreadPool> {
+    static POOL: OnceLock<Result<ThreadPool, String>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        ThreadPoolBuilder::new()
+            .num_threads(decompile_worker_count())
+            .stack_size(decompile_stack_size())
+            .thread_name(|index| format!("fission-decompile-{index}"))
+            .build()
+            .map_err(|error| format!("could not start decompiler worker pool: {error}"))
+    })
+    .as_ref()
+    .map_err(|message| SdkError::Internal(message.clone()))
+}
+
+struct ConcurrencyLimit {
+    available: Mutex<usize>,
+    wake: Condvar,
+}
+
+impl ConcurrencyLimit {
+    fn new(limit: usize) -> Self {
+        Self {
+            available: Mutex::new(limit.max(1)),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn acquire(&self) -> ConcurrencyPermit<'_> {
+        let mut available = self
+            .available
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while *available == 0 {
+            available = self
+                .wake
+                .wait(available)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        *available -= 1;
+        ConcurrencyPermit { limit: self }
+    }
+}
+
+struct ConcurrencyPermit<'a> {
+    limit: &'a ConcurrencyLimit,
+}
+
+impl Drop for ConcurrencyPermit<'_> {
+    fn drop(&mut self) {
+        let mut available = self
+            .limit
+            .available
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *available += 1;
+        self.limit.wake.notify_one();
+    }
+}
+
+/// Run one render on the reusable large-stack worker pool.
 fn decompile_target(
     binary: &LoadedBinary,
     facts: &FactStore,
@@ -411,22 +485,8 @@ fn decompile_target(
     function_name: &str,
     size: u64,
 ) -> SdkResult<DecompilationData> {
-    std::thread::scope(|scope| {
-        let handle = std::thread::Builder::new()
-            .name("fission-decompile".to_string())
-            .stack_size(decompile_stack_size())
-            .spawn_scoped(scope, || {
-                decompile_target_inner(binary, facts, options, target_address, function_name, size)
-            })
-            .map_err(|error| {
-                SdkError::Internal(format!("could not start decompiler worker thread: {error}"))
-            })?;
-        match handle.join() {
-            Ok(result) => result,
-            Err(_) => Err(SdkError::Internal(
-                "decompiler worker thread panicked".to_string(),
-            )),
-        }
+    decompile_pool()?.install(|| {
+        decompile_target_inner(binary, facts, options, target_address, function_name, size)
     })
 }
 
@@ -572,36 +632,43 @@ pub(crate) fn decompile_one(
     inner: &BinaryInner,
     address: u64,
 ) -> SdkResult<Arc<DecompilationData>> {
-    let binary = inner.binary.clone();
-    let (generation, options) = inner.options_snapshot()?;
-    options.validate()?;
-    let (target_address, name, size) = resolve_target(&binary, address)?;
+    let snapshot = inner.snapshot()?;
+    snapshot.options.validate()?;
+    let (target_address, name, size) = resolve_target(&snapshot.binary, address)?;
     if let Some(cached) = inner.cached_decompilation(target_address) {
         return Ok(cached);
     }
-    let facts = inner.facts(false)?;
+    let facts = inner.facts(
+        &snapshot.binary,
+        false,
+        snapshot.generation,
+        &snapshot.options,
+    );
     let data = Arc::new(decompile_target(
-        &binary,
+        &snapshot.binary,
         facts.as_ref(),
-        &options,
+        &snapshot.options,
         target_address,
         &name,
         size,
     )?);
-    inner.store_decompilation(target_address, Arc::clone(&data), generation, &options);
+    inner.store_decompilation(
+        target_address,
+        Arc::clone(&data),
+        snapshot.generation,
+        &snapshot.options,
+    );
     Ok(data)
 }
 
-/// Decompile a selection of functions, optionally in parallel.
-pub(crate) fn decompile_many(
+fn decompile_many_with_snapshot(
     inner: &BinaryInner,
+    snapshot: &OperationSnapshot,
     addresses: &[u64],
     parallel: Option<bool>,
 ) -> SdkResult<Vec<Arc<DecompilationData>>> {
-    let (generation, options) = inner.options_snapshot()?;
-    options.validate()?;
-    let binary = inner.binary.clone();
-    let use_parallel = parallel.unwrap_or(options.parallel_decompilation);
+    snapshot.options.validate()?;
+    let use_parallel = parallel.unwrap_or(snapshot.options.parallel_decompilation);
 
     enum Job {
         Cached(Arc<DecompilationData>),
@@ -611,7 +678,7 @@ pub(crate) fn decompile_many(
     let jobs = addresses
         .iter()
         .map(|&address| {
-            let resolved = resolve_target(&binary, address)?;
+            let resolved = resolve_target(&snapshot.binary, address)?;
             if let Some(cached) = inner.cached_decompilation(resolved.0) {
                 Ok(Job::Cached(cached))
             } else {
@@ -631,22 +698,51 @@ pub(crate) fn decompile_many(
     let facts = if pending.is_empty() {
         None
     } else {
-        Some(inner.facts(pending.len() > 1)?)
+        Some(inner.facts(
+            &snapshot.binary,
+            pending.len() > 1,
+            snapshot.generation,
+            &snapshot.options,
+        ))
     };
 
     let computed = if let Some(facts) = &facts {
         if use_parallel && pending.len() > 1 {
-            pending
-                .par_iter()
-                .map(|(address, name, size)| {
-                    decompile_target(&binary, facts.as_ref(), &options, *address, name, *size)
-                })
-                .collect::<Vec<_>>()
+            let pool = decompile_pool()?;
+            let limit = snapshot
+                .options
+                .max_parallel_decompilations
+                .unwrap_or_else(|| pool.current_num_threads())
+                .clamp(1, pool.current_num_threads());
+            let limiter = ConcurrencyLimit::new(limit);
+            pool.install(|| {
+                pending
+                    .par_iter()
+                    .map(|(address, name, size)| {
+                        let _permit = limiter.acquire();
+                        decompile_target_inner(
+                            &snapshot.binary,
+                            facts.as_ref(),
+                            &snapshot.options,
+                            *address,
+                            name,
+                            *size,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
         } else {
             pending
                 .iter()
                 .map(|(address, name, size)| {
-                    decompile_target(&binary, facts.as_ref(), &options, *address, name, *size)
+                    decompile_target(
+                        &snapshot.binary,
+                        facts.as_ref(),
+                        &snapshot.options,
+                        *address,
+                        name,
+                        *size,
+                    )
                 })
                 .collect::<Vec<_>>()
         }
@@ -664,12 +760,27 @@ pub(crate) fn decompile_many(
                     SdkError::Internal("decompilation result accounting mismatch".to_string())
                 })??;
                 let data = Arc::new(data);
-                inner.store_decompilation(data.address, Arc::clone(&data), generation, &options);
+                inner.store_decompilation(
+                    data.address,
+                    Arc::clone(&data),
+                    snapshot.generation,
+                    &snapshot.options,
+                );
                 results.push(data);
             }
         }
     }
     Ok(results)
+}
+
+/// Decompile a selection of functions, optionally in parallel.
+pub(crate) fn decompile_many(
+    inner: &BinaryInner,
+    addresses: &[u64],
+    parallel: Option<bool>,
+) -> SdkResult<Vec<Arc<DecompilationData>>> {
+    let snapshot = inner.snapshot()?;
+    decompile_many_with_snapshot(inner, &snapshot, addresses, parallel)
 }
 
 /// Decompile every discovered function (or up to `limit`).
@@ -678,10 +789,9 @@ pub(crate) fn decompile_all(
     limit: Option<usize>,
     parallel: Option<bool>,
 ) -> SdkResult<Vec<Arc<DecompilationData>>> {
-    inner.ensure_open()?;
-    let include_nonuser = inner.current_options().include_nonuser_functions;
-    let binary = inner.binary.clone();
-    let addresses = canonical_functions_sorted(&binary)
+    let snapshot = inner.snapshot()?;
+    let include_nonuser = snapshot.options.include_nonuser_functions;
+    let addresses = canonical_functions_sorted(&snapshot.binary)
         .into_iter()
         .filter(|function| {
             include_nonuser
@@ -692,5 +802,5 @@ pub(crate) fn decompile_all(
         .map(|function| function.address)
         .take(limit.unwrap_or(usize::MAX))
         .collect::<Vec<_>>();
-    decompile_many(inner, &addresses, parallel)
+    decompile_many_with_snapshot(inner, &snapshot, &addresses, parallel)
 }

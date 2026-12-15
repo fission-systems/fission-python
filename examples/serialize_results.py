@@ -31,9 +31,7 @@ def main() -> int:
             payload = {
                 "info": info.to_dict(),
                 "functions": [fn.to_dict() for fn in functions[:10]],
-                "disassembly": [
-                    insn.to_dict() for insn in binary.disassemble(address, count=8)
-                ],
+                "disassembly": [insn.to_dict() for insn in binary.disassemble(address, count=8)],
                 "cfg": binary.cfg(address).to_dict(),
                 "decompilation": binary.decompile(address).to_dict(),
             }

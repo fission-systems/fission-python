@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import concurrent.futures
 import pathlib
+import threading
 import time
 
 import pytest
 
 import fission
-from fission.exceptions import BinaryClosedError
+from fission.exceptions import BinaryClosedError, InvalidOptionError
 
 
 def _target(binary: fission.Binary) -> fission.Function:
@@ -24,6 +25,7 @@ def test_context_manager_closes_session(sample_binary: pathlib.Path) -> None:
     assert binary.is_closed is True
     cache = binary.cache_info()
     assert cache.closed is True
+    assert cache.binary_released is True
     assert cache.functions_cached is False
     assert cache.facts_cached is False
     assert cache.ir_entries == 0
@@ -44,9 +46,17 @@ def test_context_manager_closes_session(sample_binary: pathlib.Path) -> None:
         binary.clear_cache()
     with pytest.raises(BinaryClosedError):
         binary.__enter__()
+    with pytest.raises(BinaryClosedError):
+        _ = binary.format
+    with pytest.raises(BinaryClosedError):
+        binary.functions()
+
+    # Immutable load-time metadata stays inspectable after close.
+    assert binary.load_options == fission.LoadOptions(no_unpack=False)
 
     binary.close()
     assert binary.is_closed is True
+    assert binary.cache_info().binary_released is True
 
 
 def test_manual_close_and_cache_cleanup(sample_binary: pathlib.Path) -> None:
@@ -58,6 +68,8 @@ def test_manual_close_and_cache_cleanup(sample_binary: pathlib.Path) -> None:
     binary.decompile(target.address)
 
     info = binary.cache_info()
+    assert info.closed is False
+    assert info.binary_released is False
     assert info.functions_cached is True
     assert info.facts_cached is True
     assert info.ir_entries == 1
@@ -67,7 +79,67 @@ def test_manual_close_and_cache_cleanup(sample_binary: pathlib.Path) -> None:
     assert info.estimated_bytes == info.ir_bytes + info.decompilation_bytes
 
     binary.close()
-    assert binary.cache_info().estimated_bytes == 0
+    closed_info = binary.cache_info()
+    assert closed_info.estimated_bytes == 0
+    assert closed_info.binary_released is True
+    assert closed_info.functions_cached is False
+    assert closed_info.facts_cached is False
+
+
+def test_load_options_are_separate_from_runtime_options(sample_binary: pathlib.Path) -> None:
+    load_options = fission.LoadOptions(no_unpack=True)
+    binary = fission.load(sample_binary, load_options=load_options)
+    assert binary.load_options == load_options
+    assert binary.load_options.no_unpack is True
+    assert not hasattr(binary.options, "no_unpack")
+    assert not hasattr(binary.options, "load_options")
+
+    # Mutating the caller's object does not change the session's recorded options.
+    load_options.no_unpack = False
+    assert binary.load_options.no_unpack is True
+
+
+def test_close_during_inflight_analysis(sample_binary: pathlib.Path) -> None:
+    options = fission.AnalysisOptions(cache_facts=False, cache_decompilation=False)
+    binary = fission.load(sample_binary, options=options)
+    functions = binary.functions()[:4]
+    addresses = [function.address for function in functions]
+
+    started = threading.Event()
+
+    def analyze() -> list[str]:
+        started.set()
+        return [result.code for result in binary.decompile_many(addresses, parallel=False)]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(analyze)
+        started.wait(timeout=2)
+        binary.close()
+        try:
+            result = future.result(timeout=30)
+        except BinaryClosedError:
+            result = []
+    if result:
+        assert all(result)
+    assert binary.cache_info().binary_released is True
+    with pytest.raises(BinaryClosedError):
+        binary.info()
+
+
+def test_max_parallel_decompilations_limits_and_works(sample_binary: pathlib.Path) -> None:
+    options = fission.AnalysisOptions(
+        max_parallel_decompilations=1,
+        cache_facts=False,
+        cache_decompilation=False,
+        parallel_decompilation=True,
+    )
+    binary = fission.load(sample_binary, options=options)
+    addresses = [function.address for function in binary.functions()[:3]]
+    results = binary.decompile_many(addresses, parallel=True)
+    assert [r.address for r in results] == addresses
+    assert all(r.code for r in results)
+    with pytest.raises(InvalidOptionError):
+        fission.AnalysisOptions(max_parallel_decompilations=0).validate_py()
 
 
 def test_cache_stats_and_clear_cache(sample_binary: pathlib.Path) -> None:
@@ -105,7 +177,9 @@ def test_cache_stats_and_clear_cache(sample_binary: pathlib.Path) -> None:
 
 
 def test_cache_entry_limit(sample_binary: pathlib.Path) -> None:
-    options = fission.AnalysisOptions(max_cache_entries=1, cache_facts=False, cache_decompilation=False)
+    options = fission.AnalysisOptions(
+        max_cache_entries=1, cache_facts=False, cache_decompilation=False
+    )
     binary = fission.load(sample_binary, options=options)
     functions = binary.functions()
     assert len(functions) >= 2

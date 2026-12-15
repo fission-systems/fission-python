@@ -51,7 +51,9 @@ def test_function_list_matches_cli(fixture: str) -> None:
         assert sdk_row.external_library == cli_row["external_library"]
         assert sdk_row.is_thunk == cli_row["is_thunk_like"]
         cli_target = cli_row["thunk_target"]
-        assert (None if sdk_row.thunk_target is None else f"0x{sdk_row.thunk_target:x}") == cli_target
+        assert (
+            None if sdk_row.thunk_target is None else f"0x{sdk_row.thunk_target:x}"
+        ) == cli_target
 
 
 @pytest.mark.parametrize("fixture", sorted(FIXTURES))
@@ -83,9 +85,5 @@ def test_decompilation_matches_cli(fixture: str) -> None:
     assert data["declared_callees"] == expected["declared_callees"]
     assert data["frame"] == expected["frame"]
     assert data["line_mappings"] == expected["line_mappings"]
-    assert [v["name"] for v in data["variables"]] == [
-        v["name"] for v in expected["variables"]
-    ]
-    assert [g["name"] for g in data["globals"]] == [
-        g["name"] for g in expected["globals"]
-    ]
+    assert [v["name"] for v in data["variables"]] == [v["name"] for v in expected["variables"]]
+    assert [g["name"] for g in data["globals"]] == [g["name"] for g in expected["globals"]]

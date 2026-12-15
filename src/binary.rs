@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes};
@@ -21,7 +21,7 @@ use crate::engine::{
 };
 use crate::error::{SdkError, SdkResult, format_chain, guard};
 use crate::types::{
-    AnalysisOptions, BinaryInfo, CacheInfo, Function, Instruction, Section, Symbol,
+    AnalysisOptions, BinaryInfo, CacheInfo, Function, Instruction, LoadOptions, Section, Symbol,
     architecture_name, parse_address,
 };
 
@@ -147,15 +147,26 @@ impl Caches {
     }
 }
 
+/// One consistent view of the immutable binary and runtime options for an
+/// operation. The binary is cloned by cheap `Arc` handles so an in-flight
+/// operation can continue even if the session is closed concurrently.
+pub(crate) struct OperationSnapshot {
+    pub(crate) generation: u64,
+    pub(crate) options: AnalysisOptions,
+    pub(crate) binary: LoadedBinary,
+}
+
 /// Immutable binary data plus independently synchronized options and caches.
 pub(crate) struct BinaryInner {
-    pub(crate) binary: LoadedBinary,
+    /// `None` once `close()` has released the session's reference. In-flight
+    /// operations keep their own cheap clones until they finish.
+    binary: RwLock<Option<LoadedBinary>>,
     pub(crate) path: String,
     pub(crate) input_size: usize,
-    pub(crate) unpacked_from: Option<String>,
+    pub(crate) load_options: LoadOptions,
     generation: AtomicU64,
     closed: AtomicBool,
-    info_cache: OnceLock<BinaryInfo>,
+    info_cache: Mutex<Option<BinaryInfo>>,
     options: RwLock<AnalysisOptions>,
     caches: Mutex<Caches>,
 }
@@ -172,11 +183,32 @@ impl BinaryInner {
         }
     }
 
-    pub(crate) fn options_snapshot(&self) -> SdkResult<(u64, AnalysisOptions)> {
+    /// Capture one `(binary, generation, options)` view at operation start.
+    pub(crate) fn snapshot(&self) -> SdkResult<OperationSnapshot> {
         self.ensure_open()?;
+        let binary = read_lock(&self.binary).clone().ok_or_else(|| {
+            SdkError::Closed(format!(
+                "analysis session for `{}` has been closed",
+                self.path
+            ))
+        })?;
         let generation = self.generation.load(Ordering::Acquire);
         let options = read_lock(&self.options).clone();
-        Ok((generation, options))
+        Ok(OperationSnapshot {
+            generation,
+            options,
+            binary,
+        })
+    }
+
+    pub(crate) fn binary_snapshot(&self) -> SdkResult<LoadedBinary> {
+        self.ensure_open()?;
+        read_lock(&self.binary).clone().ok_or_else(|| {
+            SdkError::Closed(format!(
+                "analysis session for `{}` has been closed",
+                self.path
+            ))
+        })
     }
 
     pub(crate) fn current_options(&self) -> AnalysisOptions {
@@ -188,22 +220,16 @@ impl BinaryInner {
             && self.generation.load(Ordering::Acquire) == generation
     }
 
-    fn info(&self) -> BinaryInfo {
-        self.info_cache
-            .get_or_init(|| {
-                build_binary_info(
-                    &self.binary,
-                    &self.path,
-                    self.input_size,
-                    self.unpacked_from.clone(),
-                )
-            })
-            .clone()
+    fn info(&self) -> SdkResult<BinaryInfo> {
+        self.ensure_open()?;
+        lock(&self.info_cache).clone().ok_or_else(|| {
+            SdkError::Closed(format!("analysis session for `{}` is closed", self.path))
+        })
     }
 
     pub(crate) fn functions(&self) -> SdkResult<Arc<Vec<Function>>> {
-        let (generation, options) = self.options_snapshot()?;
-        let include_nonuser = options.include_nonuser_functions;
+        let snapshot = self.snapshot()?;
+        let include_nonuser = snapshot.options.include_nonuser_functions;
         if let Some(cached) = {
             let caches = lock(&self.caches);
             caches
@@ -214,9 +240,9 @@ impl BinaryInner {
         } {
             return Ok(cached);
         }
-        let functions = Arc::new(list_functions(&self.binary, include_nonuser));
+        let functions = Arc::new(list_functions(&snapshot.binary, include_nonuser));
         let mut caches = lock(&self.caches);
-        if self.is_current(generation) {
+        if self.is_current(snapshot.generation) {
             caches.functions = Some(FunctionsCache {
                 include_nonuser,
                 functions: Arc::clone(&functions),
@@ -225,8 +251,13 @@ impl BinaryInner {
         Ok(functions)
     }
 
-    pub(crate) fn facts(&self, scan_signatures: bool) -> SdkResult<Arc<FactStore>> {
-        let (generation, options) = self.options_snapshot()?;
+    pub(crate) fn facts(
+        &self,
+        binary: &LoadedBinary,
+        scan_signatures: bool,
+        generation: u64,
+        options: &AnalysisOptions,
+    ) -> Arc<FactStore> {
         if options.cache_facts
             && let Some(cached) = {
                 let caches = lock(&self.caches);
@@ -237,12 +268,12 @@ impl BinaryInner {
                     .map(|(_, facts)| Arc::clone(facts))
             }
         {
-            return Ok(cached);
+            return cached;
         }
         let facts = Arc::new(if scan_signatures {
-            FactStore::from_binary(&self.binary)
+            FactStore::from_binary(binary)
         } else {
-            FactStore::from_binary_without_signature_matches(&self.binary)
+            FactStore::from_binary_without_signature_matches(binary)
         });
         if options.cache_facts {
             let mut caches = lock(&self.caches);
@@ -250,7 +281,7 @@ impl BinaryInner {
                 caches.facts = Some((scan_signatures, Arc::clone(&facts)));
             }
         }
-        Ok(facts)
+        facts
     }
 
     pub(crate) fn cached_ir(&self, address: u64) -> Option<Arc<PcodeFunction>> {
@@ -315,6 +346,8 @@ impl BinaryInner {
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
         self.clear_caches();
+        lock(&self.info_cache).take();
+        *write_lock(&self.binary) = None;
     }
 
     fn cache_info(&self) -> CacheInfo {
@@ -322,6 +355,7 @@ impl BinaryInner {
         let caches = lock(&self.caches);
         CacheInfo {
             closed: self.closed.load(Ordering::Acquire),
+            binary_released: read_lock(&self.binary).is_none(),
             functions_cached: caches.functions.is_some(),
             facts_cached: caches.facts.is_some(),
             ir_entries: caches.ir.entries.len(),
@@ -369,16 +403,18 @@ impl Binary {
         input_size: usize,
         unpacked_from: Option<String>,
         options: AnalysisOptions,
+        load_options: LoadOptions,
     ) -> Self {
+        let info = build_binary_info(&binary, &path, input_size, unpacked_from.clone());
         Self {
             inner: Arc::new(BinaryInner {
-                binary,
+                binary: RwLock::new(Some(binary)),
                 path,
                 input_size,
-                unpacked_from,
+                load_options,
                 generation: AtomicU64::new(0),
                 closed: AtomicBool::new(false),
-                info_cache: OnceLock::new(),
+                info_cache: Mutex::new(Some(info)),
                 options: RwLock::new(options),
                 caches: Mutex::new(Caches::default()),
             }),
@@ -389,12 +425,13 @@ impl Binary {
         bytes: Vec<u8>,
         name: String,
         options: AnalysisOptions,
+        load_options: LoadOptions,
     ) -> SdkResult<Self> {
         options.validate()?;
         require_runtime_resources().map_err(|error| SdkError::Load(error.to_string()))?;
 
         let input_size = bytes.len();
-        let (analysed_bytes, provenance, unpacked_from) = if options.no_unpack {
+        let (analysed_bytes, provenance, unpacked_from) = if load_options.no_unpack {
             (bytes, None, None)
         } else {
             match unpack_static(&bytes) {
@@ -428,15 +465,21 @@ impl Binary {
             input_size,
             unpacked_from,
             options,
+            load_options,
         ))
     }
 
-    pub(crate) fn load_file(path: PathBuf, options: AnalysisOptions) -> SdkResult<Self> {
+    pub(crate) fn load_file(
+        path: PathBuf,
+        options: AnalysisOptions,
+        load_options: LoadOptions,
+    ) -> SdkResult<Self> {
         let display = path.to_string_lossy().to_string();
         let bytes = std::fs::read(&path).map_err(|error| {
             SdkError::Load(format!("failed to read binary `{display}`: {error}"))
         })?;
-        Self::load_bytes(bytes, display, options)
+        let name = display;
+        Self::load_bytes(bytes, name, options, load_options)
     }
 
     fn clear_cache_sync(&self) -> SdkResult<()> {
@@ -624,8 +667,8 @@ fn resolve_function_name(inner: &BinaryInner, name: &str) -> SdkResult<u64> {
         .map(|function| function.address)
         .collect::<Vec<_>>();
     let matches = if matches.is_empty() {
-        inner
-            .binary
+        let binary = inner.binary_snapshot()?;
+        binary
             .functions
             .iter()
             .filter(|function| function.display_name() == name)
@@ -671,30 +714,38 @@ fn extract_bytes(data: &Bound<'_, PyAny>) -> SdkResult<Vec<u8>> {
 impl Binary {
     /// Load a binary from disk.
     #[staticmethod]
-    #[pyo3(signature = (path, options=None))]
+    #[pyo3(signature = (path, options=None, load_options=None))]
     fn from_file(
         py: Python<'_>,
         path: PathBuf,
         options: Option<AnalysisOptions>,
+        load_options: Option<LoadOptions>,
     ) -> PyResult<Self> {
         let options = options.unwrap_or_default();
-        py.detach(|| guard("Binary.from_file", || Self::load_file(path, options)))
+        let load_options = load_options.unwrap_or_default();
+        py.detach(|| {
+            guard("Binary.from_file", || {
+                Self::load_file(path, options, load_options)
+            })
+        })
     }
 
     /// Load a binary already in memory. `name` is used as its display path.
     #[staticmethod]
-    #[pyo3(signature = (data, name = "memory.bin".to_string(), options=None))]
+    #[pyo3(signature = (data, name = "memory.bin".to_string(), options=None, load_options=None))]
     fn from_bytes(
         py: Python<'_>,
         data: &Bound<'_, PyAny>,
         name: String,
         options: Option<AnalysisOptions>,
+        load_options: Option<LoadOptions>,
     ) -> PyResult<Self> {
         let bytes = extract_bytes(data).map_err(SdkError::into_pyerr)?;
         let options = options.unwrap_or_default();
+        let load_options = load_options.unwrap_or_default();
         py.detach(|| {
             guard("Binary.from_bytes", || {
-                Self::load_bytes(bytes, name, options)
+                Self::load_bytes(bytes, name, options, load_options)
             })
         })
     }
@@ -721,8 +772,8 @@ impl Binary {
     #[getter]
     fn format(&self) -> PyResult<String> {
         self.inner
-            .ensure_open()
-            .map(|()| self.inner.binary.format.clone())
+            .binary_snapshot()
+            .map(|binary| binary.format.clone())
             .map_err(SdkError::into_pyerr)
     }
 
@@ -730,8 +781,8 @@ impl Binary {
     #[getter]
     fn arch(&self) -> PyResult<String> {
         self.inner
-            .ensure_open()
-            .map(|()| architecture_name(&self.inner.binary).0)
+            .binary_snapshot()
+            .map(|binary| architecture_name(&binary).0)
             .map_err(SdkError::into_pyerr)
     }
 
@@ -739,8 +790,8 @@ impl Binary {
     #[getter]
     fn entry_point(&self) -> PyResult<u64> {
         self.inner
-            .ensure_open()
-            .map(|()| self.inner.binary.entry_point)
+            .binary_snapshot()
+            .map(|binary| binary.entry_point)
             .map_err(SdkError::into_pyerr)
     }
 
@@ -748,8 +799,8 @@ impl Binary {
     #[getter]
     fn image_base(&self) -> PyResult<u64> {
         self.inner
-            .ensure_open()
-            .map(|()| self.inner.binary.image_base)
+            .binary_snapshot()
+            .map(|binary| binary.image_base)
             .map_err(SdkError::into_pyerr)
     }
 
@@ -759,14 +810,15 @@ impl Binary {
         self.inner.closed.load(Ordering::Acquire)
     }
 
+    /// Load-time options used when this session was created.
+    #[getter]
+    fn load_options(&self) -> LoadOptions {
+        self.inner.load_options.clone()
+    }
+
     /// Binary and architecture metadata.
     fn info(&self, py: Python<'_>) -> PyResult<BinaryInfo> {
-        py.detach(|| {
-            guard("Binary.info", || {
-                self.inner.ensure_open()?;
-                Ok(self.inner.info())
-            })
-        })
+        py.detach(|| guard("Binary.info", || self.inner.info()))
     }
 
     /// Current analysis options (a copy; use `set_options` to change them).
@@ -793,7 +845,9 @@ impl Binary {
         py.detach(|| guard("Binary.clear_cache", || self.clear_cache_sync()))
     }
 
-    /// Close the session: release all caches and reject further analysis.
+    /// Close the session: release caches, metadata and this handle's reference
+    /// to the loaded binary, and reject further operations. In-flight
+    /// operations keep their own cheap binary clones and finish normally.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| {
             guard("Binary.close", || {
@@ -863,25 +917,25 @@ impl Binary {
         }
         py.detach(|| {
             guard("Binary.function", || {
-                self.inner.ensure_open()?;
+                let binary = self.inner.binary_snapshot()?;
                 match (parsed, name.as_deref()) {
                     (None, None) => Err(SdkError::InvalidOption(
                         "function() requires an address or a name".to_string(),
                     )),
                     (Some(address), None) => {
-                        if let Some(info) = self.inner.binary.function_at_exact(address) {
-                            return Ok(function_from_info(&self.inner.binary, info));
+                        if let Some(info) = binary.function_at_exact(address) {
+                            return Ok(function_from_info(&binary, info));
                         }
-                        if let Some(info) = self.inner.binary.function_at(address) {
-                            return Ok(function_from_info(&self.inner.binary, info));
+                        if let Some(info) = binary.function_at(address) {
+                            return Ok(function_from_info(&binary, info));
                         }
                         Err(SdkError::FunctionNotFound(format!(
                             "no function found at address 0x{address:x}"
                         )))
                     }
                     (Some(address), Some(name)) => {
-                        if let Some(info) = self.inner.binary.function_at_exact(address) {
-                            let function = function_from_info(&self.inner.binary, info);
+                        if let Some(info) = binary.function_at_exact(address) {
+                            let function = function_from_info(&binary, info);
                             if function.name == name {
                                 return Ok(function);
                             }
@@ -926,35 +980,29 @@ impl Binary {
     /// Function at an address or containing an address, or `None`.
     fn function_at(&self, address: &Bound<'_, PyAny>) -> PyResult<Option<Function>> {
         let address = parse_address(address).map_err(SdkError::into_pyerr)?;
-        self.inner.ensure_open().map_err(SdkError::into_pyerr)?;
-        Ok(self
-            .inner
-            .binary
+        let binary = self.inner.binary_snapshot().map_err(SdkError::into_pyerr)?;
+        Ok(binary
             .function_at(address)
-            .map(|info| function_from_info(&self.inner.binary, info)))
+            .map(|info| function_from_info(&binary, info)))
     }
 
     /// Function whose entry address is exactly `address`, or `None`.
     fn function_at_exact(&self, address: &Bound<'_, PyAny>) -> PyResult<Option<Function>> {
         let address = parse_address(address).map_err(SdkError::into_pyerr)?;
-        self.inner.ensure_open().map_err(SdkError::into_pyerr)?;
-        Ok(self
-            .inner
-            .binary
+        let binary = self.inner.binary_snapshot().map_err(SdkError::into_pyerr)?;
+        Ok(binary
             .function_at_exact(address)
-            .map(|info| function_from_info(&self.inner.binary, info)))
+            .map(|info| function_from_info(&binary, info)))
     }
 
     /// Imported functions.
     fn imports(&self, py: Python<'_>) -> PyResult<Vec<Py<Function>>> {
         let functions = py.detach(|| {
             guard("Binary.imports", || {
-                self.inner.ensure_open()?;
-                Ok(self
-                    .inner
-                    .binary
+                let binary = self.inner.binary_snapshot()?;
+                Ok(binary
                     .imports()
-                    .map(|info| function_from_info(&self.inner.binary, info))
+                    .map(|info| function_from_info(&binary, info))
                     .collect::<Vec<_>>())
             })
         })?;
@@ -968,12 +1016,10 @@ impl Binary {
     fn exports(&self, py: Python<'_>) -> PyResult<Vec<Py<Function>>> {
         let functions = py.detach(|| {
             guard("Binary.exports", || {
-                self.inner.ensure_open()?;
-                Ok(self
-                    .inner
-                    .binary
+                let binary = self.inner.binary_snapshot()?;
+                Ok(binary
                     .exports()
-                    .map(|info| function_from_info(&self.inner.binary, info))
+                    .map(|info| function_from_info(&binary, info))
                     .collect::<Vec<_>>())
             })
         })?;
@@ -987,8 +1033,8 @@ impl Binary {
     fn symbols(&self, py: Python<'_>) -> PyResult<Vec<Py<Symbol>>> {
         let symbols = py.detach(|| {
             guard("Binary.symbols", || {
-                self.inner.ensure_open()?;
-                Ok(collect_symbols(&self.inner.binary))
+                let binary = self.inner.binary_snapshot()?;
+                Ok(collect_symbols(&binary))
             })
         })?;
         symbols
@@ -1008,9 +1054,9 @@ impl Binary {
         let address = parse_address(address).map_err(SdkError::into_pyerr)?;
         py.detach(|| {
             guard("Binary.disassemble", || {
-                self.inner.ensure_open()?;
-                let count = count.unwrap_or(self.inner.current_options().disassembly_count);
-                disassemble_window(&self.inner.binary, address, count)
+                let snapshot = self.inner.snapshot()?;
+                let count = count.unwrap_or(snapshot.options.disassembly_count);
+                disassemble_window(&snapshot.binary, address, count)
             })
         })
     }
@@ -1024,8 +1070,8 @@ impl Binary {
         let address = parse_address(address).map_err(SdkError::into_pyerr)?;
         py.detach(|| {
             guard("Binary.disassemble_function", || {
-                self.inner.ensure_open()?;
-                disassemble_function_impl(&self.inner.binary, address)
+                let binary = self.inner.binary_snapshot()?;
+                disassemble_function_impl(&binary, address)
             })
         })
     }
@@ -1062,7 +1108,6 @@ impl Binary {
         }
         let data = py.detach(|| {
             guard("Binary.decompile", || {
-                self.inner.ensure_open()?;
                 let address = match (address_value, name) {
                     (Some(address), _) => address,
                     (None, Some(name)) => resolve_function_name(&self.inner, &name)?,
@@ -1132,7 +1177,6 @@ impl Binary {
     ) -> PyResult<Vec<Py<Decompilation>>> {
         let data = py.detach(|| {
             guard("Binary.decompile_all", || {
-                self.inner.ensure_open()?;
                 decompile_all_impl(&self.inner, limit, parallel)
             })
         })?;
@@ -1144,12 +1188,7 @@ impl Binary {
     /// Lift the function containing `address` to p-code IR.
     fn ir(&self, py: Python<'_>, address: &Bound<'_, PyAny>) -> PyResult<FunctionIR> {
         let address = parse_address(address).map_err(SdkError::into_pyerr)?;
-        py.detach(|| {
-            guard("Binary.ir", || {
-                self.inner.ensure_open()?;
-                generate_ir(&self.inner, address)
-            })
-        })
+        py.detach(|| guard("Binary.ir", || generate_ir(&self.inner, address)))
     }
 
     /// Build the control-flow graph for the function containing `address`.
@@ -1164,7 +1203,6 @@ impl Binary {
         let model = model.map(str::to_string);
         py.detach(|| {
             guard("Binary.cfg", || {
-                self.inner.ensure_open()?;
                 generate_cfg(&self.inner, address, model.as_deref())
             })
         })
@@ -1186,13 +1224,13 @@ impl Binary {
     }
 
     fn __repr__(&self) -> PyResult<String> {
-        self.inner.ensure_open().map_err(SdkError::into_pyerr)?;
+        let binary = self.inner.binary_snapshot().map_err(SdkError::into_pyerr)?;
         Ok(format!(
             "Binary(path={:?}, format={:?}, arch={:?}, functions={})",
             self.inner.path,
-            self.inner.binary.format,
-            architecture_name(&self.inner.binary).0,
-            canonical_view_counts(&self.inner.binary).functions
+            binary.format,
+            architecture_name(&binary).0,
+            canonical_view_counts(&binary).functions
         ))
     }
 }

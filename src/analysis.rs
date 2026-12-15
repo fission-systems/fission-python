@@ -412,8 +412,8 @@ pub(crate) fn load_pcode(
     inner: &BinaryInner,
     address: u64,
 ) -> SdkResult<(u64, String, Arc<PcodeFunction>)> {
-    inner.ensure_open()?;
-    let function = inner.binary.function_at(address).ok_or_else(|| {
+    let snapshot = inner.snapshot()?;
+    let function = snapshot.binary.function_at(address).ok_or_else(|| {
         SdkError::FunctionNotFound(format!("no function found at address 0x{address:x}"))
     })?;
     let function_address = function.address;
@@ -422,9 +422,13 @@ pub(crate) fn load_pcode(
         return Ok((function_address, name, cached));
     }
     let pcode =
-        Arc::new(raw_pcode_function(&inner.binary, function_address).map_err(SdkError::IR)?);
-    let (generation, options) = inner.options_snapshot()?;
-    inner.store_ir(function_address, Arc::clone(&pcode), generation, &options);
+        Arc::new(raw_pcode_function(&snapshot.binary, function_address).map_err(SdkError::IR)?);
+    inner.store_ir(
+        function_address,
+        Arc::clone(&pcode),
+        snapshot.generation,
+        &snapshot.options,
+    );
     Ok((function_address, name, pcode))
 }
 

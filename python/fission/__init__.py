@@ -27,6 +27,7 @@ from ._native import (
     Global,
     Instruction,
     LineMapping,
+    LoadOptions,
     PcodeOp,
     Section,
     Symbol,
@@ -58,23 +59,32 @@ __engine_version__: str = _native.ENGINE_VERSION
 AnalysisSession = Binary
 
 
-def load(path: str | PathLike[str], options: AnalysisOptions | None = None) -> Binary:
+def load(
+    path: str | PathLike[str],
+    options: AnalysisOptions | None = None,
+    load_options: LoadOptions | None = None,
+) -> Binary:
     """Load and analyse a binary from *path*."""
-    return _native.load_binary(path, options)
+    return _native.load_binary(path, options, load_options)
 
 
-def load_binary(path: str | PathLike[str], options: AnalysisOptions | None = None) -> Binary:
+def load_binary(
+    path: str | PathLike[str],
+    options: AnalysisOptions | None = None,
+    load_options: LoadOptions | None = None,
+) -> Binary:
     """Load and analyse a binary from *path* (alias of :func:`load`)."""
-    return _native.load_binary(path, options)
+    return _native.load_binary(path, options, load_options)
 
 
 def load_bytes(
     data: bytes | bytearray | memoryview,
     name: str = "memory.bin",
     options: AnalysisOptions | None = None,
+    load_options: LoadOptions | None = None,
 ) -> Binary:
     """Load and analyse a binary already held in memory."""
-    return Binary.from_bytes(bytes(data), name, options)
+    return Binary.from_bytes(bytes(data), name, options, load_options)
 
 
 def parse_address(value: int | str | Any) -> int:
@@ -96,6 +106,7 @@ __all__ = [
     "__version__",
     "ENGINE_VERSION",
     "__engine_version__",
+    "LoadOptions",
     "AnalysisOptions",
     "AnalysisSession",
     "Binary",
