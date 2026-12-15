@@ -101,8 +101,13 @@ function like the CLI. Unmapped addresses raise `InvalidAddressError`.
 `closed`, `binary_released`, `functions_cached`, `facts_cached`, `ir_entries`,
 `ir_bytes`, `ir_hits`, `ir_misses`, `decompilation_entries`,
 `decompilation_bytes`, `decompilation_hits`, `decompilation_misses`,
-`estimated_bytes`, `max_entries`, `max_bytes`. Provides `to_dict()` and
-`to_json(indent=None)`.
+`estimated_bytes`, `max_entries`, `max_bytes`, `option_generation`,
+`active_decompilations`. Provides `to_dict()` and `to_json(indent=None)`.
+
+`option_generation` increments atomically with every `set_options`,
+`clear_cache`, and `close`. `active_decompilations` is the number of
+decompilation jobs currently executing on the session (including concurrent
+Python calls).
 
 ## `AnalysisOptions`
 
@@ -127,9 +132,12 @@ AnalysisOptions(
 )
 ```
 
-- `max_parallel_decompilations` caps concurrent jobs in parallel batch
-  decompilation (the dedicated worker pool size is bounded by available CPU
-  parallelism or `FISSION_RUST_DECOMP_WORKERS`).
+- `max_parallel_decompilations` caps concurrent decompilation jobs across the
+  whole session: individual `decompile()` calls from multiple Python threads,
+  `decompile_many()`, and `decompile_all()` all share the session gate. It does
+  not limit `ir()`, `cfg()`, or disassembly calls. `None` uses the dedicated
+  worker pool size (available CPU parallelism or
+  `FISSION_RUST_DECOMP_WORKERS`).
 
 - `timeout_ms` aliases `decompile_timeout_ms` and `language` aliases
   `output_language`, both in the constructor and as properties.
@@ -141,9 +149,11 @@ AnalysisOptions(
   increments the session generation and clears caches so concurrent in-flight
   results cannot populate a stale cache.
 - Each operation captures one `(binary, generation, options)` snapshot at
-  start. Its result reflects exactly that snapshot; if options change while it
-  runs, its result is returned but not cached. No operation observes a mix of
-  old and new option values.
+  start. Runtime options and their generation are stored in one locked config
+  record, so an operation can never observe new options with an old generation
+  or old options with a new generation. Its result reflects exactly that
+  snapshot; if options change while it runs, its result is returned but not
+  cached.
 
 ## Result models
 
@@ -152,7 +162,18 @@ AnalysisOptions(
 `path`, `format`, `arch`, `processor`, `bits`, `endian`, `variant`, `abi`,
 `entry_point`, `image_base`, `entry`, `entry_hex`, `image_base_hex`,
 `section_count`, `function_count`, `import_count`, `export_count`, `hash`,
-`size`, `language`, `compiler`, `unpacked_from`, `is_64bit`, `sections()`.
+`size`, `language`, `compiler`, `unpacked_from`, `engine_version`,
+`engine_commit`, `is_64bit`, `sections()`.
+
+## Engine identity
+
+- `fission.engine_version() -> str` / `fission.ENGINE_VERSION` /
+  `fission.__engine_version__`: linked Fission Rust engine version.
+- `fission.engine_commit() -> str` / `fission.ENGINE_COMMIT` /
+  `fission.__engine_commit__`: full 40-character commit pinned in `Cargo.toml`
+  and `Cargo.lock`, for reproducible research records.
+- `BinaryInfo.engine_version` and `BinaryInfo.engine_commit` carry the same
+  identity in serialized analysis metadata.
 
 ### `Section`
 

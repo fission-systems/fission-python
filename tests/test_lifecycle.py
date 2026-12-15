@@ -99,33 +99,46 @@ def test_load_options_are_separate_from_runtime_options(sample_binary: pathlib.P
 
 
 def test_close_during_inflight_analysis(sample_binary: pathlib.Path) -> None:
-    options = fission.AnalysisOptions(cache_facts=False, cache_decompilation=False)
+    options = fission.AnalysisOptions(
+        cache_facts=False,
+        cache_decompilation=False,
+        parallel_decompilation=False,
+    )
     binary = fission.load(sample_binary, options=options)
-    functions = binary.functions()[:4]
-    addresses = [function.address for function in functions]
+    addresses = [function.address for function in binary.functions()[:12]]
 
     started = threading.Event()
 
-    def analyze() -> list[str]:
+    def analyze() -> list[fission.Decompilation]:
         started.set()
-        return [result.code for result in binary.decompile_many(addresses, parallel=False)]
+        return binary.decompile_many(addresses, parallel=False)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(analyze)
-        started.wait(timeout=2)
+        assert started.wait(timeout=5)
+        deadline = time.monotonic() + 10
+        observed_active = False
+        while time.monotonic() < deadline:
+            if binary.cache_info().active_decompilations > 0:
+                observed_active = True
+                break
+            if future.done():
+                break
+            time.sleep(0.0005)
+        assert observed_active, "expected to observe an in-flight decompilation"
         binary.close()
-        try:
-            result = future.result(timeout=30)
-        except BinaryClosedError:
-            result = []
-    if result:
-        assert all(result)
-    assert binary.cache_info().binary_released is True
+        results = future.result(timeout=60)
+
+    assert [result.address for result in results] == addresses
+    assert all(result.code for result in results)
+    final_info = binary.cache_info()
+    assert final_info.binary_released is True
+    assert final_info.active_decompilations == 0
     with pytest.raises(BinaryClosedError):
         binary.info()
 
 
-def test_max_parallel_decompilations_limits_and_works(sample_binary: pathlib.Path) -> None:
+def test_max_parallel_decompilations_is_session_wide(sample_binary: pathlib.Path) -> None:
     options = fission.AnalysisOptions(
         max_parallel_decompilations=1,
         cache_facts=False,
@@ -133,12 +146,43 @@ def test_max_parallel_decompilations_limits_and_works(sample_binary: pathlib.Pat
         parallel_decompilation=True,
     )
     binary = fission.load(sample_binary, options=options)
-    addresses = [function.address for function in binary.functions()[:3]]
-    results = binary.decompile_many(addresses, parallel=True)
-    assert [r.address for r in results] == addresses
-    assert all(r.code for r in results)
+    addresses = [function.address for function in binary.functions()[:4]]
+    batch = binary.decompile_many(addresses, parallel=True)
+    assert [result.address for result in batch] == addresses
+    assert all(result.code for result in batch)
     with pytest.raises(InvalidOptionError):
         fission.AnalysisOptions(max_parallel_decompilations=0).validate_py()
+
+    # The limit also applies across concurrent individual Python calls on the
+    # same session, not only within a single parallel batch call.
+    active_max = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(binary.decompile, address) for address in addresses]
+        while not all(future.done() for future in futures):
+            active_max = max(active_max, binary.cache_info().active_decompilations)
+            assert binary.cache_info().active_decompilations <= 1
+            time.sleep(0.0005)
+        results = [future.result() for future in futures]
+    assert active_max == 1
+    assert all(result.code for result in results)
+
+
+def test_option_generation_tracks_config_changes(sample_binary: pathlib.Path) -> None:
+    binary = fission.load(sample_binary)
+    initial = binary.cache_info().option_generation
+
+    options = binary.options
+    options.output_language = "rust"
+    binary.set_options(options)
+    after_set = binary.cache_info().option_generation
+    assert after_set > initial
+
+    binary.clear_cache()
+    after_clear = binary.cache_info().option_generation
+    assert after_clear > after_set
+
+    binary.close()
+    assert binary.cache_info().option_generation > after_clear
 
 
 def test_cache_stats_and_clear_cache(sample_binary: pathlib.Path) -> None:
@@ -226,18 +270,35 @@ def test_set_options_invalidates_caches(sample_binary: pathlib.Path) -> None:
 def test_concurrent_option_change_does_not_leave_stale_cache(sample_binary: pathlib.Path) -> None:
     binary = fission.load(sample_binary)
     target = _target(binary)
+    options = binary.options
+    options.max_parallel_decompilations = 2
+    binary.set_options(options)
+    initial_generation = binary.cache_info().option_generation
 
-    def analyze(_: int) -> str:
-        return binary.decompile(target.address).code_language
+    # Reference output for each language from a fresh uncached session.
+    references = {}
+    for language in ("c", "rust"):
+        reference_options = fission.AnalysisOptions(
+            output_language=language,
+            cache_facts=False,
+            cache_decompilation=False,
+        )
+        reference = fission.load(sample_binary, options=reference_options)
+        references[language] = reference.decompile(target.address).code
+
+    def analyze(index: int) -> tuple[str, fission.Decompilation]:
+        result = binary.decompile(target.address)
+        assert result.code == references[result.code_language]
+        return result.code_language, result
 
     def switch_options(index: int) -> None:
         options = binary.options
         options.output_language = "rust" if index % 2 == 0 else "c"
         binary.set_options(options)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         futures = []
-        for index in range(8):
+        for index in range(16):
             futures.append(pool.submit(analyze, index))
             futures.append(pool.submit(switch_options, index))
         for future in futures:
@@ -246,8 +307,11 @@ def test_concurrent_option_change_does_not_leave_stale_cache(sample_binary: path
     final_language = binary.options.output_language
     result = binary.decompile(target.address)
     assert result.code_language == final_language
+    assert result.code == references[final_language]
     cached = binary.decompile(target.address)
     assert cached.code_language == final_language
+    assert cached.code == result.code
+    assert binary.cache_info().option_generation > initial_generation
 
 
 def test_same_session_concurrent_uncached_operations(sample_binary: pathlib.Path) -> None:

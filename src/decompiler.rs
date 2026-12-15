@@ -1,6 +1,6 @@
 //! Decompilation and decompilation result objects.
 
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use pyo3::prelude::*;
 use rayon::prelude::*;
@@ -431,53 +431,12 @@ fn decompile_pool() -> SdkResult<&'static ThreadPool> {
     .map_err(|message| SdkError::Internal(message.clone()))
 }
 
-struct ConcurrencyLimit {
-    available: Mutex<usize>,
-    wake: Condvar,
-}
-
-impl ConcurrencyLimit {
-    fn new(limit: usize) -> Self {
-        Self {
-            available: Mutex::new(limit.max(1)),
-            wake: Condvar::new(),
-        }
-    }
-
-    fn acquire(&self) -> ConcurrencyPermit<'_> {
-        let mut available = self
-            .available
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        while *available == 0 {
-            available = self
-                .wake
-                .wait(available)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
-        *available -= 1;
-        ConcurrencyPermit { limit: self }
-    }
-}
-
-struct ConcurrencyPermit<'a> {
-    limit: &'a ConcurrencyLimit,
-}
-
-impl Drop for ConcurrencyPermit<'_> {
-    fn drop(&mut self) {
-        let mut available = self
-            .limit
-            .available
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *available += 1;
-        self.limit.wake.notify_one();
-    }
-}
-
-/// Run one render on the reusable large-stack worker pool.
+/// Run one render on the reusable large-stack worker pool and acquire the
+/// session-wide decompilation permit inside the pool worker.
+#[allow(clippy::too_many_arguments)]
 fn decompile_target(
+    inner: &BinaryInner,
+    limit: usize,
     binary: &LoadedBinary,
     facts: &FactStore,
     options: &AnalysisOptions,
@@ -486,6 +445,7 @@ fn decompile_target(
     size: u64,
 ) -> SdkResult<DecompilationData> {
     decompile_pool()?.install(|| {
+        let _permit = inner.acquire_decompile_permit(limit);
         decompile_target_inner(binary, facts, options, target_address, function_name, size)
     })
 }
@@ -644,7 +604,13 @@ pub(crate) fn decompile_one(
         snapshot.generation,
         &snapshot.options,
     );
+    let limit = snapshot
+        .options
+        .max_parallel_decompilations
+        .unwrap_or_else(|| decompile_pool().map_or(1, |pool| pool.current_num_threads()));
     let data = Arc::new(decompile_target(
+        inner,
+        limit,
         &snapshot.binary,
         facts.as_ref(),
         &snapshot.options,
@@ -707,19 +673,18 @@ fn decompile_many_with_snapshot(
     };
 
     let computed = if let Some(facts) = &facts {
+        let pool = decompile_pool()?;
+        let limit = snapshot
+            .options
+            .max_parallel_decompilations
+            .unwrap_or_else(|| pool.current_num_threads())
+            .clamp(1, pool.current_num_threads());
         if use_parallel && pending.len() > 1 {
-            let pool = decompile_pool()?;
-            let limit = snapshot
-                .options
-                .max_parallel_decompilations
-                .unwrap_or_else(|| pool.current_num_threads())
-                .clamp(1, pool.current_num_threads());
-            let limiter = ConcurrencyLimit::new(limit);
             pool.install(|| {
                 pending
                     .par_iter()
                     .map(|(address, name, size)| {
-                        let _permit = limiter.acquire();
+                        let _permit = inner.acquire_decompile_permit(limit);
                         decompile_target_inner(
                             &snapshot.binary,
                             facts.as_ref(),
@@ -736,6 +701,8 @@ fn decompile_many_with_snapshot(
                 .iter()
                 .map(|(address, name, size)| {
                     decompile_target(
+                        inner,
+                        limit,
                         &snapshot.binary,
                         facts.as_ref(),
                         &snapshot.options,

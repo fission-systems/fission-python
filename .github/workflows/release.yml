@@ -16,26 +16,38 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             target: x86_64
             manylinux: auto
-          - os: ubuntu-latest
+          - os: ubuntu-24.04-arm
             target: aarch64
             manylinux: auto
           - os: macos-latest
-            target: aarch64
+            target: aarch64-apple-darwin
           - os: macos-15-intel
-            target: x86_64
+            target: x86_64-apple-darwin
           - os: windows-latest
-            target: x86_64
+            target: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
       - name: Build wheel with maturin
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
           args: --release --locked --out dist
           manylinux: ${{ matrix.manylinux || 'auto' }}
+      - name: Verify built wheel on its target platform
+        shell: bash
+        run: |
+          python -m venv .release-verify
+          if [ -x .release-verify/bin/python ]; then PY=.release-verify/bin/python; else PY=.release-verify/Scripts/python.exe; fi
+          "$PY" -m pip install --upgrade pip pytest
+          "$PY" -m pip install --no-index --find-links dist fission-python
+          "$PY" -c "import fission; print(fission.__file__); print(fission.version(), fission.engine_version(), fission.engine_commit())"
+          "$PY" -m pytest -q tests
       - name: Upload wheel
         uses: actions/upload-artifact@v7
         with:
@@ -53,6 +65,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: python -m pip install --upgrade pip maturin
       - run: maturin sdist --out dist
+      - name: Verify sdist installs and tests cleanly
+        shell: bash
+        run: |
+          python -m venv .release-verify
+          source .release-verify/bin/activate
+          python -m pip install --upgrade pip pytest
+          python -m pip install dist/*.tar.gz
+          python -c "import fission; print(fission.__file__); print(fission.version(), fission.engine_version(), fission.engine_commit())"
+          python -m pytest -q tests
       - uses: actions/upload-artifact@v7
         with:
           name: sdist

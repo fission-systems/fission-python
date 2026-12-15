@@ -35,5 +35,20 @@ startup cost without per-task thread creation.
 Run with `maturin develop --release` so Python uses an optimized native build.
 CLI comparison uses `--cli`, `FISSION_CLI`, or `fission_cli` on `PATH`; it is
 reported as skipped if no CLI binary is available. Results depend on binary
-size, CPU and load; record `hash`, machine and the binary path alongside
-outputs for reproducibility.
+size, CPU and load; record `hash`, `engine_version`, `engine_commit`, machine
+and the binary path alongside outputs for reproducibility.
+
+## History and regression comparison
+
+Compare a baseline and current JSON result:
+
+```bash
+python benchmarks/compare.py before.json after.json --threshold 0.25
+```
+
+`compare.py` prints per-benchmark median latency deltas and thread-throughput
+deltas, exits non-zero when a regression exceeds the threshold (unless
+`--no-fail` is passed), and includes engine version/commit in its header.
+`.github/workflows/benchmark.yml` runs weekly/manually, restores the previous
+history from the Actions cache, compares against it, and uploads JSON/text
+artifacts; the first scheduled run establishes the baseline.

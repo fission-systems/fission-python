@@ -59,6 +59,12 @@ fn engine_version() -> &'static str {
     engine::FISSION_VERSION
 }
 
+/// Full pinned git commit of the linked Fission Rust engine.
+#[pyfunction]
+fn engine_commit() -> &'static str {
+    engine::ENGINE_COMMIT
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_exceptions(m)?;
@@ -89,9 +95,11 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_address_py, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(engine_version, m)?)?;
+    m.add_function(wrap_pyfunction!(engine_commit, m)?)?;
 
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add("ENGINE_VERSION", engine::FISSION_VERSION)?;
+    m.add("ENGINE_COMMIT", engine::ENGINE_COMMIT)?;
 
     Ok(())
 }

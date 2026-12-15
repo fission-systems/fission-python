@@ -322,6 +322,8 @@ def main() -> int:
         "size": loaded.info().size,
         "format": loaded.info().format,
         "arch": loaded.info().arch,
+        "engine_version": loaded.info().engine_version,
+        "engine_commit": loaded.info().engine_commit,
         "rows": rows,
         "thread_scaling": scaling,
         "cli_vs_sdk": cli_rows,

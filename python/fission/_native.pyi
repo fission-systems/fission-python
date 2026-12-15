@@ -8,6 +8,7 @@ from typing_extensions import Self
 
 __version__: str
 ENGINE_VERSION: str
+ENGINE_COMMIT: str
 
 class FissionError(Exception): ...
 class BinaryLoadError(FissionError): ...
@@ -32,6 +33,7 @@ def load_binary(
 def parse_address_py(value: int | str | Any) -> int: ...
 def version() -> str: ...
 def engine_version() -> str: ...
+def engine_commit() -> str: ...
 
 class LoadOptions:
     no_unpack: bool
@@ -189,6 +191,8 @@ class BinaryInfo:
     language: str | None
     compiler: str | None
     unpacked_from: str | None
+    engine_version: str
+    engine_commit: str
     is_64bit: bool
     def sections(self) -> list[Section]: ...
     def to_dict(self) -> dict[str, Any]: ...
@@ -210,6 +214,8 @@ class CacheInfo:
     estimated_bytes: int
     max_entries: int | None
     max_bytes: int | None
+    option_generation: int
+    active_decompilations: int
     def to_dict(self) -> dict[str, Any]: ...
     def to_json(self, indent: int | None = None) -> str: ...
 

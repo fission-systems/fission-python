@@ -710,6 +710,10 @@ pub struct BinaryInfo {
     pub compiler: Option<String>,
     #[pyo3(get)]
     pub unpacked_from: Option<String>,
+    #[pyo3(get)]
+    pub engine_version: String,
+    #[pyo3(get)]
+    pub engine_commit: String,
     pub sections: Vec<Section>,
 }
 
@@ -785,6 +789,13 @@ pub struct CacheInfo {
     pub max_entries: Option<usize>,
     #[pyo3(get)]
     pub max_bytes: Option<usize>,
+    /// Generation of the `(options, generation)` config snapshot.
+    #[pyo3(get)]
+    pub option_generation: u64,
+    /// Decompilation jobs currently executing (including across concurrent
+    /// Python calls on the same session).
+    #[pyo3(get)]
+    pub active_decompilations: usize,
 }
 
 #[pymethods]
@@ -800,12 +811,14 @@ impl CacheInfo {
 
     fn __repr__(&self) -> String {
         format!(
-            "CacheInfo(ir_entries={}, decompilation_entries={}, estimated_bytes={}, closed={}, binary_released={})",
+            "CacheInfo(ir_entries={}, decompilation_entries={}, estimated_bytes={}, closed={}, binary_released={}, option_generation={}, active_decompilations={})",
             self.ir_entries,
             self.decompilation_entries,
             self.estimated_bytes,
             self.closed,
-            self.binary_released
+            self.binary_released,
+            self.option_generation,
+            self.active_decompilations
         )
     }
 }
