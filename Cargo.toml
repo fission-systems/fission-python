@@ -1,0 +1,48 @@
+[package]
+name = "fission-python"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+authors = ["Fission Systems"]
+description = "Python bindings and SDK for the Fission binary analysis engine"
+repository = "https://github.com/fission-systems/fission-python"
+license = "Apache-2.0"
+readme = "README.md"
+keywords = ["fission", "reverse-engineering", "decompiler", "bindings", "pyo3"]
+categories = ["development-tools::debugging"]
+
+[lib]
+name = "_native"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[features]
+default = []
+# Kept for downstream builds that want to compile the Rust test harness without
+# linking a Python extension module.
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+pyo3 = { version = "0.26", features = ["abi3-py39", "macros"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+rayon = "1.10"
+
+# Fission's stable, library-facing crates. The SDK does not shell out to the
+# CLI or parse its text output: all loading, decoding, lifting, IR/CFG
+# construction and decompilation happen in these Rust crates.
+fission-core = { git = "https://github.com/fission-systems/Fission.git", rev = "bfcb9488ccfb412b793997202ea73814d2d739b5" }
+fission-loader = { git = "https://github.com/fission-systems/Fission.git", rev = "bfcb9488ccfb412b793997202ea73814d2d739b5" }
+fission-static = { git = "https://github.com/fission-systems/Fission.git", rev = "bfcb9488ccfb412b793997202ea73814d2d739b5" }
+fission-decompiler = { git = "https://github.com/fission-systems/Fission.git", rev = "bfcb9488ccfb412b793997202ea73814d2d739b5" }
+fission-sleigh = { git = "https://github.com/fission-systems/Fission.git", rev = "bfcb9488ccfb412b793997202ea73814d2d739b5" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.bench]
+inherits = "release"

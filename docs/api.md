@@ -1,0 +1,185 @@
+# Python API Reference
+
+All public types are importable from the `fission` package. Every result
+object provides `to_dict()` and `to_json(indent: int | None = None)`.
+
+## Loading
+
+### `fission.load(path, options=None) -> Binary`
+
+Read `path` and create an analysis session. Packed binaries that can be
+unpacked statically (for example UPX) are analysed using the unpacked image,
+matching the CLI; set `AnalysisOptions.no_unpack=True` to disable this. Missing
+or damaged SLEIGH/Ghidra resources raise `BinaryLoadError`.
+
+### `fission.load_bytes(data, name="memory.bin", options=None) -> Binary`
+
+Create a session from `bytes`, `bytearray`, or `memoryview`.
+
+### `Binary.from_file(path, options=None)` / `Binary.from_bytes(data, name=..., options=None)`
+
+Equivalent static constructors.
+
+### `AnalysisSession`
+
+Alias of `Binary`. A `Binary` object is the loaded binary, its options and its
+caches — the analysis session. Handles can be shared across threads.
+
+## `Binary`
+
+| Method/property | Return | Description |
+|---|---|---|
+| `path` | `str` | Load name/path |
+| `size` | `int` | Original input size |
+| `format` | `str` | `ELF`, `PE`, `Mach-O`, etc. |
+| `arch` | `str` | `x86_64`, `x86`, `arm64`, `arm`, etc. |
+| `entry_point` | `int` | Entry-point VA |
+| `image_base` | `int` | Image base |
+| `options` | `AnalysisOptions` | Copy of current options (replace with `set_options`) |
+| `set_options(options)` | | Replace options and clear derived caches |
+| `info()` | `BinaryInfo` | Binary/architecture metadata |
+| `sections()` | `list[Section]` | Sections |
+| `functions()` | `list[Function]` | Functions in address order |
+| `iter_functions()` | `FunctionIterator` | Lazy function iterator |
+| `function(address=None, name=None)` | `Function` | Look up by address or exact name |
+| `function_at(address)` | `Function \| None` | Function containing address |
+| `function_at_exact(address)` | `Function \| None` | Function starting at address |
+| `imports()` / `exports()` | `list[Function]` | Imported/exported functions |
+| `symbols()` | `list[Symbol]` | Loader/global/IAT symbols |
+| `disassemble(address, count=None)` | `list[Instruction]` | Decode `count` instructions |
+| `disassemble_function(address)` | `list[Instruction]` | Disassemble a whole function |
+| `decompile(address=None, name=None)` | `Decompilation` | Decompile one function |
+| `decompile_many(addresses, parallel=None)` | `list[Decompilation]` | Order-preserving batch decompile |
+| `decompile_all(limit=None, parallel=None)` | `list[Decompilation]` | Decompile discovered functions |
+| `ir(address)` | `FunctionIR` | P-code IR |
+| `cfg(address, model=None)` | `ControlFlowGraph` | CFG (`structuring` default, `builder` supported) |
+
+Every address argument accepts `int`, a `"0x..."` hex string, a decimal string,
+or an object with `.address`. `decompile` on an address inside a mapped
+section but not starting a known function renders a synthetic `sub_<addr>`
+function like the CLI. Unmapped addresses raise `InvalidAddressError`.
+
+`Binary` is a context manager. `__exit__` only releases the Python handle; the
+Rust session stays alive while other handles exist.
+
+## `AnalysisOptions`
+
+```python
+AnalysisOptions(
+    include_nonuser_functions=False,
+    decompile_timeout_ms=None,      # None/0 = no watchdog
+    output_language="c",            # "c" | "go" | "rust"
+    prehir=False,
+    max_function_size=None,
+    max_instructions=None,
+    disassembly_count=16,
+    parallel_decompilation=True,
+    cache_ir=True,
+    cache_facts=True,
+    cache_decompilation=True,
+    no_unpack=False,
+    timeout_ms=None,                # alias for decompile_timeout_ms
+    language=None,                  # alias for output_language
+)
+```
+
+- `timeout_ms` aliases `decompile_timeout_ms` and `language` aliases
+  `output_language`, both in the constructor and as properties.
+- `validate_py()` raises `InvalidOptionError` for invalid values.
+- Use `Binary.set_options()` to update options on a loaded session.
+
+## Result models
+
+### `BinaryInfo`
+
+`path`, `format`, `arch`, `processor`, `bits`, `endian`, `variant`, `abi`,
+`entry_point`, `image_base`, `entry`, `entry_hex`, `image_base_hex`,
+`section_count`, `function_count`, `import_count`, `export_count`, `hash`,
+`size`, `language`, `compiler`, `unpacked_from`, `is_64bit`, `sections()`.
+
+### `Section`
+
+`name`, `virtual_address`, `virtual_size`, `file_offset`, `file_size`,
+`is_executable`, `is_readable`, `is_writable`, `address`, `size`,
+`end_address`, `permissions`, `contains(address)`.
+
+### `Function`
+
+`address`, `address_hex`, `name`, `size`, `end_address`, `is_import`,
+`is_export`, `is_thunk`, `is_generic_name`, `origin`, `kind`,
+`source_section`, `external_library`, `thunk_target`, `isa_mode`,
+`contains(address)`.
+
+### `Symbol`
+
+`address`, `address_hex`, `name`, `kind`, `origin`.
+
+`kind` values: `code_label`, `data`, `export_forwarder`, `function_alias`,
+`import`, `global`.
+
+### `Instruction`
+
+`address`, `address_hex`, `bytes_hex`, `bytes` (raw `bytes`), `raw_bytes`,
+`text`, `size`, `target_address`, `refers_to`, `source`.
+
+### `FunctionIR`
+
+`function_address`, `address`, `address_hex`, `name`, `blocks`, `block_count`,
+`op_count`.
+
+- `BasicBlock`: `index`, `start_address`, `start_address_hex`, `successors`,
+  `ops`.
+- `PcodeOp`: `seq_num`, `opcode`, `address`, `address_hex`, `asm_mnemonic`,
+  `output`, `inputs`.
+- `Varnode`: `space_id`, `offset`, `size`, `is_constant`, `constant_value`.
+
+### `ControlFlowGraph`
+
+`function_address`, `address`, `address_hex`, `model`, `block_starts`, `edges`,
+`exit_blocks`, `block_count`, `edge_count`, `successors(block)`,
+`predecessors(block)`.
+
+- `CFGEdge`: `source`, `target`, `from_address`, `to_address`.
+
+### `Decompilation`
+
+`address`, `address_hex`, `name`, `size`, `code`, `code_prehir`, `engine_used`,
+`fell_back`, `fallback_reason`, `code_language`, `variables`, `line_mappings`,
+`globals`, `frame`, `declared_callees`, `preview_build_stats`,
+`preview_hint_stats`. `str(result)` returns `code`.
+
+- `Variable`: `name`, `type_name`, `stack_offset`, `size`, `kind`,
+  `arg_index`, `addresses`.
+- `LineMapping`: `line_number`, `addresses`, `defined_variables`.
+- `Global`: `name`, `type_name`, `address`, `address_hex`.
+- `FrameSlot`: `name`, `cfa_offset`.
+
+## Serialization
+
+```python
+result.to_dict()            # Python dict/list/primitive objects
+result.to_json()            # compact JSON
+result.to_json(indent=2)    # pretty JSON
+```
+
+`to_dict()` returns fresh Python objects; `to_json()` returns UTF-8 JSON text.
+Serialization failures raise `SerializationError`.
+
+## Exceptions
+
+The exception classes in `fission.exceptions` are created by the Rust `_native`
+module, so Python and Rust share the exact same classes.
+
+| Exception | Condition |
+|---|---|
+| `BinaryLoadError` | File read, format parsing, or resource check failed |
+| `InvalidAddressError` | Address parse failure or unmapped address |
+| `FunctionNotFoundError` | Function/name lookup failed or ambiguous |
+| `DisassemblyError` | Instruction decoding failed |
+| `IRGenerationError` | P-code lifting failed |
+| `DecompilationError` | Decompilation failed |
+| `AnalysisTimeoutError` | Decompilation timeout (subclass of `DecompilationError`) |
+| `CancelledError` | Analysis cancelled |
+| `InvalidOptionError` | Option/argument validation failed |
+| `SerializationError` | JSON serialization failed |
+| `InternalError` | Internal error such as a caught Rust panic |

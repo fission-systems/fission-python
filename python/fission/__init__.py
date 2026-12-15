@@ -1,0 +1,136 @@
+"""Fission Python SDK.
+
+The package exposes the Rust-powered Fission analysis engine through a small,
+Python-friendly API. All decoding, lifting, CFG construction and decompilation
+happen in Rust; results are returned as typed Python objects.
+"""
+
+from __future__ import annotations
+
+from os import PathLike
+from typing import Any
+
+from . import _native
+from ._native import (
+    AnalysisOptions,
+    BasicBlock,
+    Binary,
+    BinaryInfo,
+    CFGEdge,
+    ControlFlowGraph,
+    Decompilation,
+    FrameSlot,
+    Function,
+    FunctionIR,
+    FunctionIterator,
+    Global,
+    Instruction,
+    LineMapping,
+    PcodeOp,
+    Section,
+    Symbol,
+    Variable,
+    Varnode,
+)
+from .exceptions import (
+    AnalysisError,
+    AnalysisTimeoutError,
+    BinaryLoadError,
+    CancelledError,
+    DecompilationError,
+    DisassemblyError,
+    FissionError,
+    FunctionNotFoundError,
+    IRGenerationError,
+    InternalError,
+    InvalidAddressError,
+    InvalidOptionError,
+    SerializationError,
+)
+
+__version__: str = _native.__version__
+ENGINE_VERSION: str = _native.ENGINE_VERSION
+__engine_version__: str = _native.ENGINE_VERSION
+
+# An analysis session is a loaded Binary with its caches, options and handles.
+AnalysisSession = Binary
+
+
+def load(path: str | PathLike[str], options: AnalysisOptions | None = None) -> Binary:
+    """Load and analyse a binary from *path*."""
+    return _native.load_binary(path, options)
+
+
+def load_binary(path: str | PathLike[str], options: AnalysisOptions | None = None) -> Binary:
+    """Load and analyse a binary from *path* (alias of :func:`load`)."""
+    return _native.load_binary(path, options)
+
+
+def load_bytes(
+    data: bytes | bytearray | memoryview,
+    name: str = "memory.bin",
+    options: AnalysisOptions | None = None,
+) -> Binary:
+    """Load and analyse a binary already held in memory."""
+    return Binary.from_bytes(bytes(data), name, options)
+
+
+def parse_address(value: int | str | Any) -> int:
+    """Parse an integer address or a string such as ``"0x401000"``."""
+    return _native.parse_address_py(value)
+
+
+def version() -> str:
+    """Return the Python binding version."""
+    return _native.version()
+
+
+def engine_version() -> str:
+    """Return the linked Fission Rust engine version."""
+    return _native.engine_version()
+
+
+__all__ = [
+    "__version__",
+    "ENGINE_VERSION",
+    "__engine_version__",
+    "AnalysisOptions",
+    "AnalysisSession",
+    "Binary",
+    "BinaryInfo",
+    "Section",
+    "Function",
+    "FunctionIterator",
+    "Symbol",
+    "Instruction",
+    "Varnode",
+    "PcodeOp",
+    "BasicBlock",
+    "FunctionIR",
+    "CFGEdge",
+    "ControlFlowGraph",
+    "Decompilation",
+    "Variable",
+    "LineMapping",
+    "Global",
+    "FrameSlot",
+    "load",
+    "load_binary",
+    "load_bytes",
+    "parse_address",
+    "version",
+    "engine_version",
+    "FissionError",
+    "BinaryLoadError",
+    "AnalysisError",
+    "InvalidAddressError",
+    "FunctionNotFoundError",
+    "DisassemblyError",
+    "IRGenerationError",
+    "DecompilationError",
+    "AnalysisTimeoutError",
+    "CancelledError",
+    "SerializationError",
+    "InvalidOptionError",
+    "InternalError",
+]
