@@ -159,7 +159,7 @@ jobs:
           python -m venv .ci-venv
           source .ci-venv/bin/activate
           python -m pip install --upgrade pip pytest
-          python -m pip install --no-build-isolation dist/*.tar.gz
+          python -m pip install dist/*.tar.gz
           python -c "import fission; print(fission.__file__); print(fission.version(), fission.engine_version())"
       - name: Run tests against sdist install
         shell: bash

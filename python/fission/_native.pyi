@@ -1,8 +1,10 @@
-from __future__ import annotations
-
 import builtins
 import os
-from typing import Any, Iterator
+from collections.abc import Iterator
+from types import TracebackType
+from typing import Any
+
+from typing_extensions import Self
 
 __version__: str
 ENGINE_VERSION: str
@@ -151,12 +153,12 @@ class Binary:
     ) -> list[Decompilation]: ...
     def ir(self, address: int | str | Any) -> FunctionIR: ...
     def cfg(self, address: int | str | Any, model: str | None = None) -> ControlFlowGraph: ...
-    def __enter__(self) -> Binary: ...
+    def __enter__(self) -> Self: ...
     def __exit__(
         self,
         exc_type: type[BaseException] | None,
         exc_value: BaseException | None,
-        traceback: Any,
+        traceback: TracebackType | None,
     ) -> bool: ...
 
 class FunctionIterator(Iterator[Function]):

@@ -5,9 +5,8 @@ import pathlib
 import threading
 import time
 
-import pytest
-
 import fission
+import pytest
 from fission.exceptions import BinaryClosedError, InvalidOptionError
 
 

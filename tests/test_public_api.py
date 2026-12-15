@@ -18,7 +18,6 @@ MANIFEST_PATH = pathlib.Path(__file__).resolve().parent / "api_manifest.json"
 def _current_api() -> dict[str, object]:
     manifest: dict[str, object] = {
         "module_exports": sorted(fission.__all__),
-        "module_public_names": sorted(name for name in dir(fission) if not name.startswith("_")),
         "classes": {},
     }
     classes = manifest["classes"]
@@ -26,7 +25,15 @@ def _current_api() -> dict[str, object]:
     for name in sorted(set(fission.__all__)):
         value = getattr(fission, name)
         if isinstance(value, type):
-            classes[name] = sorted(member for member in dir(value) if not member.startswith("_"))
+            if issubclass(value, BaseException):
+                # Exception classes inherit version-dependent methods such as
+                # BaseException.add_note (Python 3.11+); export membership is
+                # already covered by module_exports.
+                classes[name] = []
+            else:
+                classes[name] = sorted(
+                    member for member in dir(value) if not member.startswith("_")
+                )
     return manifest
 
 

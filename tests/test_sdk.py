@@ -4,9 +4,8 @@ import concurrent.futures
 import json
 import pathlib
 
-import pytest
-
 import fission
+import pytest
 from fission.exceptions import (
     AnalysisError,
     AnalysisTimeoutError,

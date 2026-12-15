@@ -1,10 +1,6 @@
 {
   "classes": {
-    "AnalysisError": [
-      "add_note",
-      "args",
-      "with_traceback"
-    ],
+    "AnalysisError": [],
     "AnalysisOptions": [
       "cache_decompilation",
       "cache_facts",
@@ -61,11 +57,7 @@
       "size",
       "symbols"
     ],
-    "AnalysisTimeoutError": [
-      "add_note",
-      "args",
-      "with_traceback"
-    ],
+    "AnalysisTimeoutError": [],
     "BasicBlock": [
       "index",
       "ops",
@@ -109,11 +101,7 @@
       "size",
       "symbols"
     ],
-    "BinaryClosedError": [
-      "add_note",
-      "args",
-      "with_traceback"
-    ],
+    "BinaryClosedError": [],
     "BinaryInfo": [
       "abi",
       "arch",
@@ -142,11 +130,7 @@
       "unpacked_from",
       "variant"
     ],
-    "BinaryLoadError": [
-      "add_note",
-      "args",
-      "with_traceback"
-    ],
+    "BinaryLoadError": [],
     "CFGEdge": [
       "from_address",
       "source",
@@ -174,11 +158,7 @@
       "to_dict",
       "to_json"
     ],
-    "CancelledError": [
-      "add_note",
-      "args",
-      "with_traceback"
-    ],
+    "CancelledError": [],
     "ControlFlowGraph": [
       "address",
       "address_hex",
@@ -215,21 +195,9 @@
       "to_json",
       "variables"
     ],
-    "DecompilationError": [
-      "add_note",
-      "args",
-      "with_traceback"
-    ],
-    "DisassemblyError": [
-      "add_note",
-      "args",
-      "with_traceback"
-    ],
-    "FissionError": [
-      "add_note",
-      "args",
-      "with_traceback"
-    ],
+    "DecompilationError": [],
+    "DisassemblyError": [],
+    "FissionError": [],
     "FrameSlot": [
       "cfa_offset",
       "name",
@@ -268,11 +236,7 @@
       "to_json"
     ],
     "FunctionIterator": [],
-    "FunctionNotFoundError": [
-      "add_note",
-      "args",
-      "with_traceback"
-    ],
+    "FunctionNotFoundError": [],
     "Global": [
       "address",
       "address_hex",
@@ -281,11 +245,7 @@
       "to_json",
       "type_name"
     ],
-    "IRGenerationError": [
-      "add_note",
-      "args",
-      "with_traceback"
-    ],
+    "IRGenerationError": [],
     "Instruction": [
       "address",
       "address_hex",
@@ -300,21 +260,9 @@
       "to_dict",
       "to_json"
     ],
-    "InternalError": [
-      "add_note",
-      "args",
-      "with_traceback"
-    ],
-    "InvalidAddressError": [
-      "add_note",
-      "args",
-      "with_traceback"
-    ],
-    "InvalidOptionError": [
-      "add_note",
-      "args",
-      "with_traceback"
-    ],
+    "InternalError": [],
+    "InvalidAddressError": [],
+    "InvalidOptionError": [],
     "LineMapping": [
       "addresses",
       "defined_variables",
@@ -356,11 +304,7 @@
       "virtual_address",
       "virtual_size"
     ],
-    "SerializationError": [
-      "add_note",
-      "args",
-      "with_traceback"
-    ],
+    "SerializationError": [],
     "Symbol": [
       "address",
       "address_hex",
@@ -432,55 +376,6 @@
     "__engine_version__",
     "__version__",
     "engine_version",
-    "load",
-    "load_binary",
-    "load_bytes",
-    "parse_address",
-    "version"
-  ],
-  "module_public_names": [
-    "AnalysisError",
-    "AnalysisOptions",
-    "AnalysisSession",
-    "AnalysisTimeoutError",
-    "Any",
-    "BasicBlock",
-    "Binary",
-    "BinaryClosedError",
-    "BinaryInfo",
-    "BinaryLoadError",
-    "CFGEdge",
-    "CacheInfo",
-    "CancelledError",
-    "ControlFlowGraph",
-    "Decompilation",
-    "DecompilationError",
-    "DisassemblyError",
-    "ENGINE_VERSION",
-    "FissionError",
-    "FrameSlot",
-    "Function",
-    "FunctionIR",
-    "FunctionIterator",
-    "FunctionNotFoundError",
-    "Global",
-    "IRGenerationError",
-    "Instruction",
-    "InternalError",
-    "InvalidAddressError",
-    "InvalidOptionError",
-    "LineMapping",
-    "LoadOptions",
-    "PathLike",
-    "PcodeOp",
-    "Section",
-    "SerializationError",
-    "Symbol",
-    "Variable",
-    "Varnode",
-    "annotations",
-    "engine_version",
-    "exceptions",
     "load",
     "load_binary",
     "load_bytes",

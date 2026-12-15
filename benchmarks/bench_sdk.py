@@ -348,7 +348,7 @@ def main() -> int:
         else:
             print(
                 f"{row['name']:<26} {row['median_sec']:>10.5f} {row['min_sec']:>10.5f} "
-                f"{row['max_sec']:>10.5f} {str(row.get('result')):>14}"
+                f"{row['max_sec']:>10.5f} {row.get('result')!s:>14}"
             )
     if scaling:
         print("\nThread scaling (same session, uncached):")

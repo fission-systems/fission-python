@@ -5,9 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-import pytest
-
 import fission
+import pytest
 from conftest import EXPECTED_DIR, FIXTURES, TARGET_ADDRESSES
 
 

@@ -27,9 +27,12 @@ def _stub_contract() -> tuple[dict[str, set[str]], set[str], set[str]]:
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     if is_public(item.name):
                         members.add(item.name)
-                elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
-                    if is_public(item.target.id):
-                        members.add(item.target.id)
+                elif (
+                    isinstance(item, ast.AnnAssign)
+                    and isinstance(item.target, ast.Name)
+                    and is_public(item.target.id)
+                ):
+                    members.add(item.target.id)
             classes[node.name] = members
         elif isinstance(node, ast.FunctionDef) and is_public(node.name):
             functions.add(node.name)
