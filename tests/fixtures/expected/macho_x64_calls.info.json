@@ -1,0 +1,12 @@
+{
+  "arch": "x86_64",
+  "bits": 64,
+  "entry": "0x1000005d0",
+  "exports": 2,
+  "format": "Mach-O 64",
+  "functions": 3,
+  "image_base": "0x100000000",
+  "imports": 5,
+  "path": "tests/fixtures/macho_x64_calls",
+  "sections": 9
+}

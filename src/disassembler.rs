@@ -1,18 +1,13 @@
 //! Instruction decoding and disassembly.
 
-use fission_core::{DISASM_MAX_INSTRUCTION_BYTES, DISASM_MAX_READ_WINDOW, DISASM_READ_WINDOW};
-use fission_decompiler::disasm::{
-    decode_context_for_address, disassemble_function as decompile_disassemble_function,
+use crate::engine::{
+    DISASM_MAX_INSTRUCTION_BYTES, DISASM_MAX_READ_WINDOW, DISASM_READ_WINDOW, LoadedBinary,
+    RuntimeSleighFrontend, decode_context_for_address, engine_disassemble_function,
 };
-use fission_sleigh::runtime::RuntimeSleighFrontend;
-
-use crate::binary::SessionState;
 use crate::error::{SdkError, SdkResult};
 use crate::types::Instruction;
 
-fn frontend_for_binary(
-    binary: &fission_loader::loader::LoadedBinary,
-) -> SdkResult<RuntimeSleighFrontend> {
+fn frontend_for_binary(binary: &LoadedBinary) -> SdkResult<RuntimeSleighFrontend> {
     let load_spec = binary.load_spec().ok_or_else(|| {
         SdkError::Disassembly(format!("missing Ghidra load spec for `{}`", binary.path))
     })?;
@@ -22,14 +17,13 @@ fn frontend_for_binary(
 
 /// Decode up to `count` instructions starting at `address`.
 pub(crate) fn disassemble_window(
-    state: &SessionState,
+    binary: &LoadedBinary,
     address: u64,
     count: usize,
 ) -> SdkResult<Vec<Instruction>> {
     if count == 0 {
         return Ok(Vec::new());
     }
-    let binary = &state.binary;
     let data = binary.data.as_slice();
     let frontend = frontend_for_binary(binary)?;
     let address_state = frontend.normalize_low_bit_code_address(address);
@@ -89,16 +83,15 @@ pub(crate) fn disassemble_window(
 
 /// Disassemble the complete function containing `address`.
 pub(crate) fn disassemble_function(
-    state: &SessionState,
+    binary: &LoadedBinary,
     address: u64,
 ) -> SdkResult<Vec<Instruction>> {
-    let binary = &state.binary;
     if binary.function_at(address).is_none() {
         return Err(SdkError::FunctionNotFound(format!(
             "no function found at address 0x{address:x}"
         )));
     }
-    let rows = decompile_disassemble_function(binary, address).map_err(SdkError::Disassembly)?;
+    let rows = engine_disassemble_function(binary, address).map_err(SdkError::Disassembly)?;
     Ok(rows
         .into_iter()
         .map(|row| {

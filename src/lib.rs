@@ -14,6 +14,7 @@ pub mod analysis;
 pub mod binary;
 pub mod decompiler;
 pub mod disassembler;
+mod engine;
 pub mod error;
 pub mod types;
 
@@ -49,7 +50,7 @@ fn version() -> &'static str {
 /// Version of the linked Fission Rust engine.
 #[pyfunction]
 fn engine_version() -> &'static str {
-    fission_core::FISSION_VERSION
+    engine::FISSION_VERSION
 }
 
 #[pymodule]
@@ -64,6 +65,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<types::Function>()?;
     m.add_class::<types::Symbol>()?;
     m.add_class::<types::Instruction>()?;
+    m.add_class::<types::CacheInfo>()?;
     m.add_class::<analysis::PyVarnode>()?;
     m.add_class::<analysis::PyPcodeOp>()?;
     m.add_class::<analysis::BasicBlock>()?;
@@ -82,7 +84,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(engine_version, m)?)?;
 
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
-    m.add("ENGINE_VERSION", fission_core::FISSION_VERSION)?;
+    m.add("ENGINE_VERSION", engine::FISSION_VERSION)?;
 
     Ok(())
 }

@@ -1,0 +1,44 @@
+[
+  {
+    "address": "0x1000005a0",
+    "external_library": null,
+    "is_export": true,
+    "is_import": false,
+    "is_thunk_like": false,
+    "kind": "code",
+    "name": "bump",
+    "name_is_generic": false,
+    "origin": "macho-symtab",
+    "size": 32,
+    "source_section": "section_1",
+    "thunk_target": null
+  },
+  {
+    "address": "0x1000005c0",
+    "external_library": null,
+    "is_export": false,
+    "is_import": false,
+    "is_thunk_like": false,
+    "kind": "code",
+    "name": "twice",
+    "name_is_generic": false,
+    "origin": "macho-symtab",
+    "size": 16,
+    "source_section": "section_1",
+    "thunk_target": null
+  },
+  {
+    "address": "0x1000005d0",
+    "external_library": null,
+    "is_export": true,
+    "is_import": false,
+    "is_thunk_like": false,
+    "kind": "code",
+    "name": "main",
+    "name_is_generic": false,
+    "origin": "macho-symtab",
+    "size": 58,
+    "source_section": "section_1",
+    "thunk_target": null
+  }
+]

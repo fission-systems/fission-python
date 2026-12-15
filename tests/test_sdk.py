@@ -3,8 +3,6 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import pathlib
-import shutil
-import subprocess
 
 import pytest
 
@@ -12,6 +10,7 @@ import fission
 from fission.exceptions import (
     AnalysisError,
     AnalysisTimeoutError,
+    BinaryClosedError,
     BinaryLoadError,
     DecompilationError,
     FissionError,
@@ -20,56 +19,17 @@ from fission.exceptions import (
     InvalidOptionError,
 )
 
-SOURCE = r"""
-#include <stdio.h>
-
-__attribute__((noinline)) int add_values(int a, int b) {
-    return a + b;
-}
-
-__attribute__((noinline)) int sum_to(int n) {
-    int total = 0;
-    for (int i = 0; i <= n; i++) {
-        total += i;
-    }
-    return total;
-}
-
-int main(int argc, char **argv) {
-    int value = argc > 1 ? argc : 10;
-    printf("%d\n", add_values(sum_to(value), value));
-    return 0;
-}
-"""
-
-
-@pytest.fixture(scope="session")
-def sample_binary(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
-    compiler = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
-    if compiler is None:
-        pytest.skip("no C compiler available to build the fixture binary")
-    directory = tmp_path_factory.mktemp("fission-fixture")
-    source = directory / "sample.c"
-    output = directory / "sample"
-    source.write_text(SOURCE, encoding="utf-8")
-    command = [compiler, "-O0", "-fno-inline", "-g", str(source), "-o", str(output)]
-    result = subprocess.run(command, capture_output=True, text=True)
-    if result.returncode != 0:
-        pytest.skip(f"could not compile fixture: {result.stderr}")
-    return output
-
 
 @pytest.fixture()
 def binary(sample_binary: pathlib.Path) -> fission.Binary:
-    with fission.load(sample_binary) as loaded:
-        yield loaded
+    return fission.load(sample_binary)
 
 
 def pick_function(binary: fission.Binary) -> fission.Function:
     functions = binary.functions()
     assert functions
     for function in functions:
-        if "add" in function.name:
+        if "sum_bytes" in function.name:
             return function
     return functions[0]
 
@@ -83,17 +43,17 @@ def test_versions() -> None:
 def test_load_info_and_bytes(sample_binary: pathlib.Path) -> None:
     binary = fission.load(sample_binary)
     info = binary.info()
-    assert info.format
-    assert info.arch in {"x86_64", "x86", "arm64", "arm"} or info.arch
-    assert info.bits in (32, 64)
-    assert info.is_64bit == (info.bits == 64)
+    assert info.format == "ELF64"
+    assert info.arch == "x86_64"
+    assert info.bits == 64
+    assert info.is_64bit is True
     assert info.path == str(sample_binary)
     assert info.section_count == len(info.sections()) > 0
-    assert info.function_count == len(binary.functions()) > 0
+    assert info.function_count == len(binary.functions()) == 21
     assert info.size == sample_binary.stat().st_size
     assert info.hash
-    assert isinstance(binary.entry_point, int)
-    assert isinstance(binary.image_base, int)
+    assert binary.entry_point == 0x201690
+    assert binary.image_base == 0x200000
 
     from_bytes = fission.Binary.from_bytes(sample_binary.read_bytes(), "copy.bin")
     assert from_bytes.info().hash == info.hash
@@ -108,16 +68,17 @@ def test_load_info_and_bytes(sample_binary: pathlib.Path) -> None:
 
 def test_functions_symbols_and_iteration(binary: fission.Binary) -> None:
     functions = binary.functions()
-    assert functions
-    assert all(isinstance(fn.address, int) for fn in functions)
+    assert len(functions) == 21
     assert [fn.address for fn in functions] == sorted(fn.address for fn in functions)
 
     lazy = list(binary.iter_functions())
     assert [fn.address for fn in lazy] == [fn.address for fn in functions]
 
     target = pick_function(binary)
+    assert target.name == "sum_bytes"
     assert binary.function(target.address).name == target.name
     assert binary.function(name=target.name).address == target.address
+    assert binary.function(target.name).address == target.address
     assert binary.function_at(target.address) is not None
     assert binary.function_at_exact(target.address) is not None
     assert target.contains(target.address) is True
@@ -128,10 +89,8 @@ def test_functions_symbols_and_iteration(binary: fission.Binary) -> None:
     assert isinstance(binary.imports(), list)
     assert isinstance(binary.exports(), list)
     symbols = binary.symbols()
-    assert isinstance(symbols, list)
-    if symbols:
-        assert symbols[0].kind
-        assert json.loads(symbols[0].to_json())["name"] == symbols[0].name
+    assert symbols
+    assert json.loads(symbols[0].to_json())["name"] == symbols[0].name
 
     with pytest.raises(FunctionNotFoundError):
         binary.function(name="__definitely_not_a_function__")
@@ -140,8 +99,9 @@ def test_functions_symbols_and_iteration(binary: fission.Binary) -> None:
 def test_sections(binary: fission.Binary) -> None:
     sections = binary.sections()
     assert sections
-    assert sections[0].permissions in {"r-x", "rwx", "rw-", "r--", "---", "--x", "-w-", "-wx"}
-    text = next((section for section in sections if section.is_executable), sections[0])
+    text = next(section for section in sections if section.name == ".text")
+    assert text.is_executable is True
+    assert "x" in text.permissions
     assert text.contains(text.virtual_address) is True
     assert isinstance(text.to_dict(), dict)
 
@@ -152,7 +112,7 @@ def test_disassembly(binary: fission.Binary) -> None:
     assert 1 <= len(rows) <= 4
     first = rows[0]
     assert first.address == target.address
-    assert first.text
+    assert first.text == "and ESI,0xf"
     assert isinstance(first.bytes, bytes)
     assert len(first.bytes) == first.size
     assert first.to_dict()["text"] == first.text
@@ -161,7 +121,6 @@ def test_disassembly(binary: fission.Binary) -> None:
     assert len(full) >= len(rows)
     assert full[0].address == target.address
 
-    # Addresses as hex strings and Function objects are accepted too.
     assert binary.disassemble(target.address_hex, count=1)[0].address == target.address
     assert binary.disassemble(target, count=1)[0].address == target.address
 
@@ -175,7 +134,7 @@ def test_ir_and_cfg(binary: fission.Binary) -> None:
     target = pick_function(binary)
     ir = binary.ir(target.address)
     assert ir.function_address == target.address
-    assert ir.block_count == len(ir.blocks) > 0
+    assert ir.block_count == len(ir.blocks) == 5
     assert ir.op_count > 0
     first_block = ir.blocks[0]
     assert len(first_block.ops) > 0
@@ -212,12 +171,9 @@ def test_decompile_and_serialization(binary: fission.Binary) -> None:
     assert isinstance(result.frame, list)
     assert str(result) == result.code
 
-    by_name = binary.decompile(name=target.name)
-    assert by_name.code == result.code
-    by_address_string = binary.decompile(target.address_hex)
-    assert by_address_string.code == result.code
-    by_string_name = binary.decompile(target.name)
-    assert by_string_name.code == result.code
+    assert binary.decompile(name=target.name).code == result.code
+    assert binary.decompile(target.address_hex).code == result.code
+    assert binary.decompile(target.name).code == result.code
 
     data = result.to_dict()
     assert data["code"] == result.code
@@ -269,6 +225,7 @@ def test_decompile_options_and_prehir(sample_binary: pathlib.Path) -> None:
 
 def test_exception_hierarchy() -> None:
     assert issubclass(BinaryLoadError, FissionError)
+    assert issubclass(BinaryClosedError, FissionError)
     assert issubclass(AnalysisError, FissionError)
     assert issubclass(InvalidAddressError, AnalysisError)
     assert issubclass(FunctionNotFoundError, AnalysisError)
@@ -276,20 +233,31 @@ def test_exception_hierarchy() -> None:
     assert issubclass(AnalysisTimeoutError, DecompilationError)
 
 
-def test_batch_and_parallel(binary: fission.Binary) -> None:
+def test_batch_and_parallel(sample_binary: pathlib.Path) -> None:
+    options = fission.AnalysisOptions(
+        cache_facts=False,
+        cache_ir=False,
+        cache_decompilation=False,
+        parallel_decompilation=False,
+    )
+    binary = fission.load(sample_binary, options=options)
     target = pick_function(binary)
     serial = binary.decompile_many([target.address], parallel=False)
     parallel = binary.decompile_many([target.address], parallel=True)
     assert len(serial) == len(parallel) == 1
     assert serial[0].code == parallel[0].code
 
-    all_serial = binary.decompile_all(limit=2, parallel=False)
-    all_parallel = binary.decompile_all(limit=2, parallel=True)
-    assert len(all_serial) == len(all_parallel) <= 2
+    all_serial = binary.decompile_all(limit=3, parallel=False)
+    all_parallel = binary.decompile_all(limit=3, parallel=True)
+    assert len(all_serial) == len(all_parallel) == 3
     assert [r.address for r in all_serial] == [r.address for r in all_parallel]
     assert [r.code for r in all_serial] == [r.code for r in all_parallel]
+    # Caches are disabled, so both runs performed real uncached computation.
+    cache = binary.cache_info()
+    assert cache.decompilation_entries == 0
+    assert cache.ir_entries == 0
+    assert cache.facts_cached is False
 
-    # Names are accepted as selectors by decompile_many.
     mixed = binary.decompile_many([target.address, target.name], parallel=False)
     assert len(mixed) == 2
 
@@ -328,7 +296,40 @@ def test_address_parsing_and_options_serialization() -> None:
         cache_facts=False,
         cache_decompilation=False,
         no_unpack=True,
+        max_cache_entries=8,
+        max_cache_bytes=4096,
     )
     assert json.loads(options.to_json())["output_language"] == "c"
     assert options.to_dict()["no_unpack"] is True
     assert options.copy() == options
+
+
+def test_all_binary_formats(format_fixture: tuple[str, pathlib.Path]) -> None:
+    name, path = format_fixture
+    with fission.load(path) as binary:
+        info = binary.info()
+        if name == "elf":
+            assert info.format.startswith("ELF")
+            assert info.arch == "x86_64"
+        elif name == "pe":
+            assert info.format.startswith("PE")
+            assert info.arch == "x86_64"
+        else:
+            assert info.format.startswith("Mach-O")
+            assert info.arch == "x86_64"
+
+        functions = binary.functions()
+        assert functions
+        target = functions[0]
+        assert binary.disassemble(target.address, count=3)
+        assert binary.disassemble_function(target.address)
+        ir = binary.ir(target.address)
+        assert ir.block_count > 0
+        assert ir.op_count > 0
+        cfg = binary.cfg(target.address)
+        assert cfg.block_count > 0
+        result = binary.decompile(target.address)
+        assert result.code
+        assert result.name == target.name
+        assert result.to_dict()["code"] == result.code
+        assert json.loads(result.to_json())["name"] == target.name

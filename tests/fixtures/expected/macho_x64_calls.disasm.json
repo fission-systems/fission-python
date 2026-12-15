@@ -1,0 +1,27 @@
+[
+  {
+    "address": "0x1000005a0",
+    "bytes": "55",
+    "instruction": "push RBP"
+  },
+  {
+    "address": "0x1000005a1",
+    "bytes": "48 89 e5",
+    "instruction": "mov RBP,RSP"
+  },
+  {
+    "address": "0x1000005a4",
+    "bytes": "03 3d 86 0a 00 00",
+    "instruction": "add EDI,dword ptr [0x100001030]"
+  },
+  {
+    "address": "0x1000005aa",
+    "bytes": "89 3d 80 0a 00 00",
+    "instruction": "mov dword ptr [0x100001030],EDI"
+  },
+  {
+    "address": "0x1000005b0",
+    "bytes": "8d 04 3f",
+    "instruction": "lea EAX,[RDI + RDI*0x1]"
+  }
+]

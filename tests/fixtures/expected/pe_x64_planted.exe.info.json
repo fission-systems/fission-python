@@ -1,0 +1,12 @@
+{
+  "arch": "x86_64",
+  "bits": 64,
+  "entry": "0x140001080",
+  "exports": 0,
+  "format": "PE",
+  "functions": 4,
+  "image_base": "0x140000000",
+  "imports": 3,
+  "path": "tests/fixtures/pe_x64_planted.exe",
+  "sections": 3
+}

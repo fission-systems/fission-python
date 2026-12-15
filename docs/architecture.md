@@ -10,6 +10,8 @@ python/fission/__init__.py, exceptions.py, _native.pyi
 PyO3 extension module _native (src/*.rs)
       │  (thin conversion: Python objects ↔ Rust structs, error mapping,
       │   GIL release, panic isolation)
+src/engine.rs — single adapter layer
+      │
 Fission Rust public libraries (pinned commit in Cargo.toml)
       ├── fission-loader      binary parse, sections, symbols, static unpack
       ├── fission-static      function discovery, FactStore, analysis facts
@@ -21,7 +23,9 @@ Fission Rust public libraries (pinned commit in Cargo.toml)
 The binding crate depends on Fission's library crates directly. It does not
 invoke `fission_cli`, does not read CLI text output, and does not duplicate
 decoding, lifting, CFG or decompilation algorithms in Python or in the binding
-layer.
+layer. All Fission imports are confined to `src/engine.rs`; the long-term plan
+is an upstream public `fission-api` facade crate in the Fission repository, at
+which point only this adapter module and `Cargo.toml` need to change.
 
 ## Loading and session lifecycle
 
@@ -35,41 +39,53 @@ layer.
    `no_unpack` is set, recording provenance.
 4. Parse with `LoadedBinary::from_bytes`.
 5. Discover functions with `discover_functions_with_runtime`.
-6. Store the `LoadedBinary` plus caches in a `Mutex<SessionState>`.
+6. Store the `LoadedBinary`, options and caches in the session.
 
-The loaded binary and its `Arc`-based data are retained for the lifetime of the
-session. Cloning a Python `Binary` handle shares the same `Arc<BinaryInner>`
-and therefore the same caches and options.
+The session splits immutable data from mutable state:
 
-### Caches
+- `LoadedBinary`, path, input size and unpacked provenance are immutable and
+  read without locking, so independent analysis requests on the same session
+  run concurrently once the GIL is released.
+- `AnalysisOptions` is guarded by an `RwLock` and copied at the start of an
+  operation; the lock is never held during analysis.
+- Derived caches (`functions`, `FactStore`, p-code IR, decompilations) live in
+  one `Mutex<Caches>` held only for map lookups/insertions, never during
+  decoding or decompilation.
+- A monotonic generation counter guards cache insertion: `set_options` and
+  `clear_cache` bump the generation, so an in-flight result computed with old
+  options cannot populate the new cache.
+- `close()` sets an atomic closed flag, bumps the generation and clears all
+  caches. `cache_info()` remains available to inspect the closed state.
+
+### Caches and limits
 
 | Cache | Key | Controlled by |
 |---|---|---|
-| Function inventory | `include_nonuser_functions` | automatic; invalidated on option change |
+| Function inventory | `include_nonuser_functions` | automatic; cleared on option change/`clear_cache()` |
 | `FactStore` | whether FID signature scans are wanted | `cache_facts` |
-| P-code IR | function start address | `cache_ir` |
-| Decompilation | function start address | `cache_decompilation` |
+| P-code IR | function start address | `cache_ir`, bounded |
+| Decompilation | function start address | `cache_decompilation`, bounded |
 
-Caches are only reused inside one session. `set_options` clears function,
-decompilation and disallowed caches so changing output language or filters
-cannot return stale results.
+IR and decompilation caches are bounded by `max_cache_entries` (per cache) and
+`max_cache_bytes` (approximate combined byte budget). They evict oldest entries
+first. `CacheInfo` reports entries, estimated bytes, hit/miss counts and limits.
 
 ## Concurrency, GIL, and panics
 
 - Long-running operations (`from_file`, `from_bytes`, `disassemble`,
   `disassemble_function`, `decompile`, `decompile_many`, `decompile_all`, `ir`,
-  `cfg`, bulk function/symbol queries) run inside `Python::detach`, releasing the
-  GIL. Other Python threads can run while Rust decodes or decompiles.
-- The session is protected by `std::sync::Mutex`. Public `Binary` methods lock
-  it only for the duration of the Rust operation. Parallel `decompile_all` /
-  `decompile_one` paths use Rayon and share cloned `LoadedBinary` +
-  `Arc<FactStore>` handles.
+  `cfg`, `clear_cache`, `close`, bulk function/symbol queries) run inside
+  `Python::detach`, releasing the GIL.
+- `decompile_all`/`decompile_many` use Rayon for independent functions, and
+  each decompilation runs on a dedicated worker thread with a 32 MiB stack
+  (`FISSION_RUST_DECOMP_STACK_MB`, clamped 8–256 MiB), matching the CLI.
 - Every Python entry point goes through `error::guard`, which wraps the Rust
-  call in `catch_unwind`. A panic is converted to `InternalError` with the panic
-  message; it is never propagated into the Python interpreter.
-- Rust errors are converted to the Python exception hierarchy in `error.rs`.
-  Timeouts/cancellations are detected from Fission's structured error strings
-  and mapped to `AnalysisTimeoutError`/`CancelledError`.
+  call in `catch_unwind`. Panics are converted to `InternalError`; they never
+  propagate into the Python interpreter. Worker-thread panics in decompilation
+  are caught at thread join and also mapped to `InternalError`.
+- Rust errors map to the Python exception hierarchy in `error.rs`; timeouts and
+  cancellations detected from Fission's structured errors map to
+  `AnalysisTimeoutError`/`CancelledError`.
 
 ## Memory and copying
 
@@ -78,9 +94,8 @@ cannot return stale results.
 - Function inventory, IR and decompilation results are shared internally via
   `Arc`. Result model objects are created on demand from cached Rust data.
 - `iter_functions()` returns a lazy iterator over a snapshot of the function
-  list instead of constructing Python `Function` objects for every function up
-  front.
-- `FunctionIR`, `ControlFlowGraph`, and `Decompilation` expose structured getters;
+  list instead of constructing Python `Function` objects up front.
+- `FunctionIR`, `ControlFlowGraph` and `Decompilation` expose structured getters;
   `to_dict()`/`to_json()` are explicit serialization points.
 
 ## Error mapping
@@ -88,6 +103,7 @@ cannot return stale results.
 | Rust origin | Python exception |
 |---|---|
 | file read / parse / resource check | `BinaryLoadError` |
+| closed session | `BinaryClosedError` |
 | unmapped or invalid address | `InvalidAddressError` |
 | function lookup / ambiguous name | `FunctionNotFoundError` |
 | SLEIGH decode failure | `DisassemblyError` |
@@ -98,10 +114,12 @@ cannot return stale results.
 | JSON serialization failure | `SerializationError` |
 | caught Rust panic | `InternalError` |
 
-## Engine versioning
+## Engine versioning and MSRV
 
-`Cargo.toml` pins Fission crates to a specific commit (`rev`). The linked
-engine version is exposed at runtime via `fission.engine_version()`, while the
-Python binding version is `fission.version()`. Updating the engine is an
-explicit change: bump the pinned `rev`, update the compatibility notes/tests,
-and verify the fixture-based integration suite.
+`Cargo.toml` pins Fission crates to a specific commit (`rev`) and declares
+`rust-version = "1.95"`; CI runs a dedicated MSRV check with Rust 1.95.0 on
+`--locked` dependencies. The linked engine version is exposed at runtime via
+`fission.engine_version()`, while the Python binding version is
+`fission.version()`. Updating the engine is an explicit change: bump the pinned
+`rev`, update compatibility tests/goldens, and verify the fixture and CLI
+parity suites.

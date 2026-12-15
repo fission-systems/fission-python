@@ -1,0 +1,27 @@
+[
+  {
+    "address": "0x140001000",
+    "bytes": "31 c0",
+    "instruction": "xor EAX,EAX"
+  },
+  {
+    "address": "0x140001002",
+    "bytes": "48 83 fa 04",
+    "instruction": "cmp RDX,0x4"
+  },
+  {
+    "address": "0x140001006",
+    "bytes": "72 3d",
+    "instruction": "jc 0x140001045"
+  },
+  {
+    "address": "0x140001008",
+    "bytes": "b8 01 00 00 00",
+    "instruction": "mov EAX,0x1"
+  },
+  {
+    "address": "0x14000100d",
+    "bytes": "80 39 46",
+    "instruction": "cmp byte ptr [RCX],0x46"
+  }
+]
