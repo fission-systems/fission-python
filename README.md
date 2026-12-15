@@ -12,23 +12,26 @@ Rust; Python receives structured objects.
 ## Highlights
 
 - **No CLI output parsing** — the SDK calls Fission's public Rust libraries
-  (`fission-loader`, `fission-static`, `fission-decompiler`, `fission-sleigh`,
-  `fission-core`) directly instead of parsing `fission_cli` text output.
+  through one internal adapter module (`src/engine.rs`) instead of parsing
+  `fission_cli` text output.
 - **Same engine as the CLI** — instruction decoding, function discovery,
   p-code lifting, NIR/HIR translation and the Rust-Sleigh decompiler pipeline
-  are the same Rust code the CLI uses.
+  are the same Rust code the CLI uses; checked-in CLI goldens verify parity.
 - **Thin PyO3 binding** — all algorithms and computation live in Rust.
 - **GIL release** — binary loading, disassembly, IR/CFG construction and
   decompilation run with the GIL released via `Python::detach`.
-- **Thread safety** — one session can be shared across Python threads; its
-  state is synchronized with a `Mutex`. Rust panics never unwind into Python;
-  they are converted to `FissionError` subclasses.
+- **Concurrent session** — binary data is immutable and lock-free; options use
+  a short-lived `RwLock` and caches a short-lived `Mutex`, so independent
+  analysis requests on the same session run concurrently.
+- **Lifecycle and bounded caches** — `close()`, `clear_cache()`, `cache_info()`
+  and entry/byte cache limits are available; context manager exit closes the
+  session. Rust panics never unwind into Python and are converted to
+  `FissionError` subclasses.
 - **Typing support** — includes `py.typed` and `_native.pyi` stubs.
 - **Serialization** — every result object provides `to_dict()` and
   `to_json(indent=...)`.
-- **Session caches** — function inventory, `FactStore`, p-code IR and
-  decompilation results are cached per session and controlled by
-  `AnalysisOptions`.
+- **Cross-format fixtures** — ELF, PE and Mach-O fixtures and CLI golden
+  outputs run on every platform without requiring a C compiler.
 
 ## Installation
 
@@ -152,6 +155,26 @@ try:
     binary.decompile("does_not_exist")
 except FunctionNotFoundError:
     pass
+finally:
+    binary.close()
+```
+
+Session lifecycle and cache inspection:
+
+```python
+import fission
+
+binary = fission.load(
+    "sample.elf",
+    options=fission.AnalysisOptions(
+        max_cache_entries=128,
+        max_cache_bytes=32 * 1024 * 1024,
+    ),
+)
+binary.decompile("main")
+print(binary.cache_info().to_dict())
+binary.clear_cache()
+binary.close()
 ```
 
 Exception hierarchy:
@@ -159,6 +182,7 @@ Exception hierarchy:
 ```text
 FissionError
 ├── BinaryLoadError
+├── BinaryClosedError
 ├── AnalysisError
 │   ├── InvalidAddressError
 │   ├── FunctionNotFoundError
@@ -179,6 +203,7 @@ FissionError
 | `fission.load(path, options=None)` | Load a binary from disk |
 | `fission.load_bytes(data, name=...)` | Load a binary from memory |
 | `Binary` / `AnalysisSession` | Loaded binary and analysis session (same type) |
+| `Binary.close()` / `clear_cache()` / `cache_info()` | Session lifecycle and cache inspection |
 | `Binary.info()` | `BinaryInfo` (format, architecture, entry, image base, sections, counts) |
 | `Binary.sections()` | List of `Section` objects |
 | `Binary.functions()` / `iter_functions()` | List of `Function` / lazy iterator |
@@ -230,10 +255,11 @@ Rust unit tests:
 cargo test
 ```
 
-The test suite compiles a small C binary with the system `cc` and verifies
-loading, disassembly, IR/CFG, decompilation, serialization, exception mapping,
-GIL release and thread safety. Integration tests are skipped if `cc` is not
-available.
+The test suite uses checked-in ELF, PE and Mach-O fixtures (no C compiler is
+required) plus CLI-generated golden outputs. It verifies loading,
+disassembly, IR/CFG, decompilation, serialization, exception mapping, session
+lifecycle, bounded caches, GIL release, thread safety and CLI/SDK parity.
+Rust 1.95+ is required (verified by the CI MSRV job).
 
 ## Repository layout
 
@@ -248,7 +274,8 @@ fission-python/
 │   ├── analysis.rs     # IR/CFG generation and models
 │   ├── decompiler.rs   # Decompilation and result models
 │   ├── disassembler.rs # Instruction decoding/disassembly
-│   ├── binary.rs       # Loading, sessions, caches, function/symbol inventory
+│   ├── binary.rs       # Loading, sessions, concurrent caches, inventory
+│   ├── engine.rs       # Single adapter layer over Fission's Rust crates
 │   ├── types.rs        # Shared result types, options, serialization/address parsing
 │   └── error.rs        # Rust error -> Python exception mapping, panic isolation
 ├── python/fission/

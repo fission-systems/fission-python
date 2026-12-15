@@ -2,19 +2,15 @@
 
 use std::sync::Arc;
 
-use fission_decompiler::{
-    RecoveredLineMapping, RecoveredVariable, RustSleighDecompileConfig,
-    decompile_with_rust_sleigh_with_facts, print_prehir_function,
-};
-use fission_loader::loader::LoadedBinary;
-use fission_loader::loader::function_view::{
-    canonical_functions_sorted, is_runtime_wrapper_zero_size,
-};
-use fission_static::analysis::decomp::facts::FactStore;
 use pyo3::prelude::*;
 use rayon::prelude::*;
 
-use crate::binary::SessionState;
+use crate::binary::BinaryInner;
+use crate::engine::{
+    FactStore, FunctionInfo, LoadedBinary, RecoveredLineMapping, RecoveredVariable,
+    RustSleighDecompileConfig, canonical_functions_sorted, decompile_with_rust_sleigh_with_facts,
+    is_runtime_wrapper_zero_size, output_language_available, print_prehir_function,
+};
 use crate::error::{SdkError, SdkResult};
 use crate::types::{AnalysisOptions, json_to_py, serialize_json, value_to_py};
 
@@ -197,6 +193,30 @@ pub(crate) struct DecompilationData {
     declared_callees: Vec<String>,
     preview_build_stats: Option<serde_json::Value>,
     preview_hint_stats: Option<serde_json::Value>,
+}
+
+impl DecompilationData {
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        self.code
+            .len()
+            .saturating_add(self.code_prehir.as_ref().map_or(0, String::len))
+            .saturating_add(self.variables.len().saturating_mul(128))
+            .saturating_add(self.line_mappings.len().saturating_mul(128))
+            .saturating_add(self.globals.len().saturating_mul(96))
+            .saturating_add(self.frame.len().saturating_mul(64))
+            .saturating_add(self.declared_callees.len().saturating_mul(48))
+            .saturating_add(
+                self.preview_build_stats
+                    .as_ref()
+                    .map_or(0, |value| value.to_string().len()),
+            )
+            .saturating_add(
+                self.preview_hint_stats
+                    .as_ref()
+                    .map_or(0, |value| value.to_string().len()),
+            )
+            .saturating_add(256)
+    }
 }
 
 /// The decompiled output and its structured metadata for one function.
@@ -419,7 +439,7 @@ fn decompile_target_inner(
     size: u64,
 ) -> SdkResult<DecompilationData> {
     let output_language = options.parsed_language()?;
-    if !fission_decompiler::output_language_available(output_language) {
+    if !output_language_available(output_language) {
         return Err(SdkError::Decompilation(format!(
             "output language `{}` is not available in this build",
             output_language.as_str()
@@ -544,48 +564,43 @@ fn resolve_target(binary: &LoadedBinary, address: u64) -> SdkResult<(u64, String
             "address 0x{address:x} is not in any section"
         )));
     }
-    Ok((
-        address,
-        fission_loader::loader::FunctionInfo::generic_name(address),
-        0,
-    ))
+    Ok((address, FunctionInfo::generic_name(address), 0))
 }
 
 /// Decompile the function containing `address`, reusing session caches.
 pub(crate) fn decompile_one(
-    state: &mut SessionState,
+    inner: &BinaryInner,
     address: u64,
 ) -> SdkResult<Arc<DecompilationData>> {
-    let binary = state.binary.clone();
-    let options = state.options.clone();
+    let binary = inner.binary.clone();
+    let (generation, options) = inner.options_snapshot()?;
     options.validate()?;
     let (target_address, name, size) = resolve_target(&binary, address)?;
-    if let Some(cached) = state.cached_decompilation(target_address) {
+    if let Some(cached) = inner.cached_decompilation(target_address) {
         return Ok(cached);
     }
-    let facts = state.facts(false)?;
-    let data = decompile_target(
+    let facts = inner.facts(false)?;
+    let data = Arc::new(decompile_target(
         &binary,
         facts.as_ref(),
         &options,
         target_address,
         &name,
         size,
-    )?;
-    let data = Arc::new(data);
-    state.cache_decompilation(target_address, Arc::clone(&data));
+    )?);
+    inner.store_decompilation(target_address, Arc::clone(&data), generation, &options);
     Ok(data)
 }
 
 /// Decompile a selection of functions, optionally in parallel.
 pub(crate) fn decompile_many(
-    state: &mut SessionState,
+    inner: &BinaryInner,
     addresses: &[u64],
     parallel: Option<bool>,
 ) -> SdkResult<Vec<Arc<DecompilationData>>> {
-    let options = state.options.clone();
+    let (generation, options) = inner.options_snapshot()?;
     options.validate()?;
-    let binary = state.binary.clone();
+    let binary = inner.binary.clone();
     let use_parallel = parallel.unwrap_or(options.parallel_decompilation);
 
     enum Job {
@@ -597,7 +612,7 @@ pub(crate) fn decompile_many(
         .iter()
         .map(|&address| {
             let resolved = resolve_target(&binary, address)?;
-            if let Some(cached) = state.cached_decompilation(resolved.0) {
+            if let Some(cached) = inner.cached_decompilation(resolved.0) {
                 Ok(Job::Cached(cached))
             } else {
                 Ok(Job::Pending(resolved.0, resolved.1, resolved.2))
@@ -616,7 +631,7 @@ pub(crate) fn decompile_many(
     let facts = if pending.is_empty() {
         None
     } else {
-        Some(state.facts(pending.len() > 1)?)
+        Some(inner.facts(pending.len() > 1)?)
     };
 
     let computed = if let Some(facts) = &facts {
@@ -649,7 +664,7 @@ pub(crate) fn decompile_many(
                     SdkError::Internal("decompilation result accounting mismatch".to_string())
                 })??;
                 let data = Arc::new(data);
-                state.cache_decompilation(data.address, Arc::clone(&data));
+                inner.store_decompilation(data.address, Arc::clone(&data), generation, &options);
                 results.push(data);
             }
         }
@@ -659,12 +674,13 @@ pub(crate) fn decompile_many(
 
 /// Decompile every discovered function (or up to `limit`).
 pub(crate) fn decompile_all(
-    state: &mut SessionState,
+    inner: &BinaryInner,
     limit: Option<usize>,
     parallel: Option<bool>,
 ) -> SdkResult<Vec<Arc<DecompilationData>>> {
-    let include_nonuser = state.options.include_nonuser_functions;
-    let binary = state.binary.clone();
+    inner.ensure_open()?;
+    let include_nonuser = inner.current_options().include_nonuser_functions;
+    let binary = inner.binary.clone();
     let addresses = canonical_functions_sorted(&binary)
         .into_iter()
         .filter(|function| {
@@ -676,5 +692,5 @@ pub(crate) fn decompile_all(
         .map(|function| function.address)
         .take(limit.unwrap_or(usize::MAX))
         .collect::<Vec<_>>();
-    decompile_many(state, &addresses, parallel)
+    decompile_many(inner, &addresses, parallel)
 }

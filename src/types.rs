@@ -11,6 +11,7 @@ use serde::Serialize;
 use serde_json::Value;
 use serde_json::ser::{PrettyFormatter, Serializer as JsonSerializer};
 
+use crate::engine::{LoadedBinary, OutputLanguage};
 use crate::error::{SdkError, SdkResult};
 
 /// Recursively convert a `serde_json::Value` into Python objects.
@@ -150,6 +151,12 @@ pub struct AnalysisOptions {
     /// Analyse packed files as-is instead of statically unpacking them.
     #[pyo3(get, set)]
     pub no_unpack: bool,
+    /// Maximum number of entries kept in each derived-result cache.
+    #[pyo3(get, set)]
+    pub max_cache_entries: Option<usize>,
+    /// Approximate maximum byte budget shared by derived-result caches.
+    #[pyo3(get, set)]
+    pub max_cache_bytes: Option<usize>,
 }
 
 impl Default for AnalysisOptions {
@@ -167,6 +174,8 @@ impl Default for AnalysisOptions {
             cache_facts: true,
             cache_decompilation: true,
             no_unpack: false,
+            max_cache_entries: Some(256),
+            max_cache_bytes: Some(64 * 1024 * 1024),
         }
     }
 }
@@ -200,12 +209,22 @@ impl AnalysisOptions {
                 "max_instructions must be greater than zero when set".to_string(),
             ));
         }
+        if self.max_cache_entries == Some(0) {
+            return Err(SdkError::InvalidOption(
+                "max_cache_entries must be greater than zero when set".to_string(),
+            ));
+        }
+        if self.max_cache_bytes == Some(0) {
+            return Err(SdkError::InvalidOption(
+                "max_cache_bytes must be greater than zero when set".to_string(),
+            ));
+        }
         Ok(())
     }
 
-    pub(crate) fn parsed_language(&self) -> SdkResult<fission_decompiler::OutputLanguage> {
+    pub(crate) fn parsed_language(&self) -> SdkResult<OutputLanguage> {
         let language = self.output_language.trim().to_ascii_lowercase();
-        fission_decompiler::OutputLanguage::parse(&language).ok_or_else(|| {
+        OutputLanguage::parse(&language).ok_or_else(|| {
             SdkError::InvalidOption(format!(
                 "output_language must be one of 'c', 'go', or 'rust' (got '{}')",
                 self.output_language
@@ -232,6 +251,8 @@ impl AnalysisOptions {
         no_unpack = false,
         timeout_ms = None,
         language = None,
+        max_cache_entries = Some(256),
+        max_cache_bytes = Some(67_108_864),
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -249,6 +270,8 @@ impl AnalysisOptions {
         no_unpack: bool,
         timeout_ms: Option<u64>,
         language: Option<String>,
+        max_cache_entries: Option<usize>,
+        max_cache_bytes: Option<usize>,
     ) -> Self {
         Self {
             include_nonuser_functions,
@@ -263,6 +286,8 @@ impl AnalysisOptions {
             cache_facts,
             cache_decompilation,
             no_unpack,
+            max_cache_entries,
+            max_cache_bytes,
         }
     }
 
@@ -533,7 +558,7 @@ pub struct Instruction {
 }
 
 impl Instruction {
-    pub(crate) fn from_decoded(decoded: &fission_sleigh::runtime::DecodedInstruction) -> Self {
+    pub(crate) fn from_decoded(decoded: &crate::engine::DecodedInstruction) -> Self {
         let bytes_hex = decoded
             .bytes
             .iter()
@@ -679,10 +704,61 @@ impl BinaryInfo {
     }
 }
 
+/// Snapshot of a session's cache state and limits.
+#[pyclass(name = "CacheInfo", module = "fission._native")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CacheInfo {
+    #[pyo3(get)]
+    pub closed: bool,
+    #[pyo3(get)]
+    pub functions_cached: bool,
+    #[pyo3(get)]
+    pub facts_cached: bool,
+    #[pyo3(get)]
+    pub ir_entries: usize,
+    #[pyo3(get)]
+    pub ir_bytes: usize,
+    #[pyo3(get)]
+    pub ir_hits: u64,
+    #[pyo3(get)]
+    pub ir_misses: u64,
+    #[pyo3(get)]
+    pub decompilation_entries: usize,
+    #[pyo3(get)]
+    pub decompilation_bytes: usize,
+    #[pyo3(get)]
+    pub decompilation_hits: u64,
+    #[pyo3(get)]
+    pub decompilation_misses: u64,
+    #[pyo3(get)]
+    pub estimated_bytes: usize,
+    #[pyo3(get)]
+    pub max_entries: Option<usize>,
+    #[pyo3(get)]
+    pub max_bytes: Option<usize>,
+}
+
+#[pymethods]
+impl CacheInfo {
+    fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        value_to_py(py, self)
+    }
+
+    #[pyo3(signature = (indent=None))]
+    fn to_json(&self, indent: Option<usize>) -> PyResult<String> {
+        serialize_json(self, indent).map_err(SdkError::into_pyerr)
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "CacheInfo(ir_entries={}, decompilation_entries={}, estimated_bytes={}, closed={})",
+            self.ir_entries, self.decompilation_entries, self.estimated_bytes, self.closed
+        )
+    }
+}
+
 /// Convert the binary's architecture descriptor to the short SDK name.
-pub(crate) fn architecture_name(
-    binary: &fission_loader::loader::LoadedBinary,
-) -> (String, String, u8) {
+pub(crate) fn architecture_name(binary: &LoadedBinary) -> (String, String, u8) {
     if let Some(arch) = &binary.architecture {
         let name = match arch.processor.as_str() {
             "AARCH64" => "arm64".to_string(),

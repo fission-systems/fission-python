@@ -1,0 +1,12 @@
+{
+  "arch": "x86_64",
+  "bits": 64,
+  "entry": "0x201690",
+  "exports": 21,
+  "format": "ELF64",
+  "functions": 21,
+  "image_base": "0x200000",
+  "imports": 0,
+  "path": "tests/fixtures/elf_x64_ground_truth.elf",
+  "sections": 10
+}

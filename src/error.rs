@@ -26,6 +26,12 @@ create_exception!(
 );
 create_exception!(
     _native,
+    BinaryClosedError,
+    FissionError,
+    "The analysis session has been closed."
+);
+create_exception!(
+    _native,
     AnalysisError,
     FissionError,
     "Base class for errors raised while analysing a loaded binary."
@@ -97,6 +103,8 @@ pub enum SdkError {
     #[error("{0}")]
     Load(String),
     #[error("{0}")]
+    Closed(String),
+    #[error("{0}")]
     InvalidAddress(String),
     #[error("{0}")]
     FunctionNotFound(String),
@@ -125,6 +133,7 @@ impl SdkError {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Load(_) => "load_error",
+            Self::Closed(_) => "closed",
             Self::InvalidAddress(_) => "invalid_address",
             Self::FunctionNotFound(_) => "function_not_found",
             Self::Disassembly(_) => "disassembly_error",
@@ -144,6 +153,7 @@ impl SdkError {
         let message = self.to_string();
         match self {
             Self::Load(_) => BinaryLoadError::new_err(message),
+            Self::Closed(_) => BinaryClosedError::new_err(message),
             Self::InvalidAddress(_) => InvalidAddressError::new_err(message),
             Self::FunctionNotFound(_) => FunctionNotFoundError::new_err(message),
             Self::Disassembly(_) => DisassemblyError::new_err(message),
@@ -212,6 +222,7 @@ pub fn register_exceptions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add("FissionError", py.get_type::<FissionError>())?;
     m.add("BinaryLoadError", py.get_type::<BinaryLoadError>())?;
+    m.add("BinaryClosedError", py.get_type::<BinaryClosedError>())?;
     m.add("AnalysisError", py.get_type::<AnalysisError>())?;
     m.add("InvalidAddressError", py.get_type::<InvalidAddressError>())?;
     m.add(

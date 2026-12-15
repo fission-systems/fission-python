@@ -2,11 +2,10 @@
 
 use std::sync::Arc;
 
-use fission_decompiler::cfg::{AddressCfgSnapshot, AddressEdge};
-use fission_decompiler::{PcodeFunction, Varnode};
 use pyo3::prelude::*;
 
-use crate::binary::SessionState;
+use crate::binary::BinaryInner;
+use crate::engine::{AddressCfgSnapshot, AddressEdge, PcodeFunction, Varnode, raw_pcode_function};
 use crate::error::{SdkError, SdkResult};
 use crate::types::{serialize_json, value_to_py};
 
@@ -410,37 +409,38 @@ fn convert_pcode(function_address: u64, name: String, pcode: &PcodeFunction) -> 
 
 /// Get or lazily lift the function containing `address` into p-code.
 pub(crate) fn load_pcode(
-    state: &mut SessionState,
+    inner: &BinaryInner,
     address: u64,
 ) -> SdkResult<(u64, String, Arc<PcodeFunction>)> {
-    let function = state.binary.function_at(address).ok_or_else(|| {
+    inner.ensure_open()?;
+    let function = inner.binary.function_at(address).ok_or_else(|| {
         SdkError::FunctionNotFound(format!("no function found at address 0x{address:x}"))
     })?;
     let function_address = function.address;
     let name = function.display_name().into_owned();
-    if let Some(cached) = state.cached_ir(function_address) {
+    if let Some(cached) = inner.cached_ir(function_address) {
         return Ok((function_address, name, cached));
     }
-    let pcode = fission_decompiler::disasm::raw_pcode_function(&state.binary, function_address)
-        .map_err(SdkError::IR)?;
-    let pcode = Arc::new(pcode);
-    state.cache_ir(function_address, Arc::clone(&pcode));
+    let pcode =
+        Arc::new(raw_pcode_function(&inner.binary, function_address).map_err(SdkError::IR)?);
+    let (generation, options) = inner.options_snapshot()?;
+    inner.store_ir(function_address, Arc::clone(&pcode), generation, &options);
     Ok((function_address, name, pcode))
 }
 
 /// Build the lifted p-code IR for the function containing `address`.
-pub(crate) fn generate_ir(state: &mut SessionState, address: u64) -> SdkResult<FunctionIR> {
-    let (function_address, name, pcode) = load_pcode(state, address)?;
+pub(crate) fn generate_ir(inner: &BinaryInner, address: u64) -> SdkResult<FunctionIR> {
+    let (function_address, name, pcode) = load_pcode(inner, address)?;
     Ok(convert_pcode(function_address, name, &pcode))
 }
 
 /// Build a CFG snapshot for the function containing `address`.
 pub(crate) fn generate_cfg(
-    state: &mut SessionState,
+    inner: &BinaryInner,
     address: u64,
     model: Option<&str>,
 ) -> SdkResult<ControlFlowGraph> {
-    let (function_address, _name, pcode) = load_pcode(state, address)?;
+    let (function_address, _name, pcode) = load_pcode(inner, address)?;
     let selected = model.unwrap_or("structuring").trim().to_ascii_lowercase();
     let snapshot: AddressCfgSnapshot = match selected.as_str() {
         "structuring" | "pcode_structuring" => AddressCfgSnapshot::from_pcode_structuring(&pcode),

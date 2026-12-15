@@ -1,0 +1,1166 @@
+[
+  {
+    "address": "0x140001000",
+    "call_mapping_source": "fission_pcode_call_operation",
+    "code": "struct s4 {\n    uchar field_0;\n    uchar field_1;\n    uchar field_2;\n    uchar field_3;\n};\nuint * tmp_140003000;\n\nunsigned long long sub_140001000(struct s4 * param_1, unsigned long long param_2)\n{\n    long long xVar14;\n\n    xVar14 = 0;\n    if (param_2 >= 4) {\n        xVar14 = 1;\n        if (param_1->field_0 == 70) {\n            xVar14 = 2;\n            if (param_1->field_1 == 90) {\n                xVar14 = 3;\n                if (param_1->field_2 == 33) {\n                    xVar14 = 4;\n                    if (param_1->field_3 == 127) {\n                        *(uint *)(tmp_140003000) = 57005;\n                        return 5;\n                    }\n                }\n            }\n        }\n    }\n    return xVar14;\n}\n",
+    "declared_callees": [],
+    "engine_used": "rust_sleigh",
+    "fallback_reason": null,
+    "fell_back": false,
+    "frame": [
+      {
+        "cfa_offset": -8,
+        "name": "home_0"
+      }
+    ],
+    "globals": [
+      {
+        "address": "0x140003000",
+        "name": "tmp_140003000",
+        "type": "uint *"
+      }
+    ],
+    "line_mapping_source": "fission_statement_origin",
+    "line_mappings": [
+      {
+        "addresses": [
+          5368713216
+        ],
+        "defined_variables": [],
+        "line_number": 13
+      },
+      {
+        "addresses": [
+          5368713222
+        ],
+        "defined_variables": [],
+        "line_number": 14
+      },
+      {
+        "addresses": [
+          5368713224
+        ],
+        "defined_variables": [],
+        "line_number": 15
+      },
+      {
+        "addresses": [
+          5368713232
+        ],
+        "defined_variables": [],
+        "line_number": 16
+      },
+      {
+        "addresses": [
+          5368713234
+        ],
+        "defined_variables": [],
+        "line_number": 17
+      },
+      {
+        "addresses": [
+          5368713243
+        ],
+        "defined_variables": [],
+        "line_number": 18
+      },
+      {
+        "addresses": [
+          5368713245
+        ],
+        "defined_variables": [],
+        "line_number": 19
+      },
+      {
+        "addresses": [
+          5368713254
+        ],
+        "defined_variables": [],
+        "line_number": 20
+      },
+      {
+        "addresses": [
+          5368713256
+        ],
+        "defined_variables": [],
+        "line_number": 21
+      },
+      {
+        "addresses": [
+          5368713265
+        ],
+        "defined_variables": [],
+        "line_number": 22
+      },
+      {
+        "addresses": [
+          5368713274
+        ],
+        "defined_variables": [],
+        "line_number": 23
+      },
+      {
+        "addresses": [
+          5368713285
+        ],
+        "defined_variables": [],
+        "line_number": 24
+      },
+      {
+        "addresses": [
+          5368713285
+        ],
+        "defined_variables": [],
+        "line_number": 30
+      }
+    ],
+    "name": "sub_140001000",
+    "preview_build_stats": {
+      "abi_slot_recovered_count": 1,
+      "aggregate_fields_skipped_by_admission_count": 0,
+      "blockgraph_collapse_admission_enabled_count": 0,
+      "blockgraph_collapse_extreme_budget_blocked_count": 0,
+      "blockgraph_collapse_irreducible_budget_bypass_count": 0,
+      "blockgraph_region_candidate_count": 0,
+      "blockgraph_region_complete_count": 0,
+      "blockgraph_region_rejected_emit_ready_count": 0,
+      "blockgraph_region_rejected_external_ref_count": 0,
+      "blockgraph_region_rejected_follow_owner_conflict_count": 0,
+      "blockgraph_region_rejected_irreducible_count": 0,
+      "blockgraph_region_rejected_join_owner_conflict_count": 0,
+      "blockgraph_region_rejected_middle_ref_count": 0,
+      "blockgraph_region_rejected_missing_follow_count": 0,
+      "blockgraph_region_rejected_must_emit_label_count": 0,
+      "blockgraph_region_rejected_nonterminal_join_count": 0,
+      "build_duration_ms": 67,
+      "call_artifact_removed_count": 0,
+      "call_effect_summary_refined_count": 0,
+      "call_prototype_exact_api_arity_pruned_count": 0,
+      "call_prototype_signature_missing_count": 0,
+      "call_prototype_unknown_target_kept_count": 0,
+      "call_prototype_wrapper_resolved_count": 0,
+      "call_signature_refined_count": 0,
+      "call_target_context_missing_count": 0,
+      "call_target_direct_symbol_resolved_count": 0,
+      "call_target_exact_index_ambiguous_count": 0,
+      "call_target_exact_index_hit_count": 0,
+      "call_target_export_thunk_target_resolved_count": 0,
+      "call_target_iat_slot_resolved_count": 0,
+      "call_target_import_resolved_count": 0,
+      "call_target_indirect_const_resolved_count": 0,
+      "call_target_indirect_load_resolved_count": 0,
+      "call_target_indirect_ptr_const_folded_count": 0,
+      "call_target_indirect_rejected_ambiguous_def_count": 0,
+      "call_target_indirect_rejected_no_def_count": 0,
+      "call_target_indirect_rejected_non_const_ptr_count": 0,
+      "call_target_indirect_rejected_non_dominating_def_count": 0,
+      "call_target_indirect_rejected_non_iat_load_count": 0,
+      "call_target_indirect_rejected_unsupported_ptr_opcode_count": 0,
+      "call_target_indirect_rejected_width_mismatch_count": 0,
+      "call_target_unresolved_no_exact_identity_count": 0,
+      "call_target_unresolved_sub_fallback_count": 0,
+      "candidate_scoped_jump_resolver_count": 0,
+      "canonicalization_failed_alias_body_not_trivial_count": 0,
+      "canonicalization_failed_alias_has_multiple_internal_predecessors_count": 0,
+      "canonicalization_failed_alias_has_nonlocal_ref_count": 0,
+      "canonicalization_failed_alias_has_nonlocal_ref_external_before_count": 0,
+      "canonicalization_failed_alias_has_nonlocal_ref_nested_before_count": 0,
+      "canonicalization_failed_alias_has_nonlocal_ref_post_segment_ref_count": 0,
+      "canonicalization_failed_alias_not_fallthrough_count": 0,
+      "canonicalization_failed_alias_not_fallthrough_nested_after_label_count": 0,
+      "canonicalization_failed_alias_not_fallthrough_top_level_after_label_count": 0,
+      "canonicalization_failed_interleaved_join_uses": 0,
+      "canonicalization_failed_interleaved_join_uses_no_next_label_count": 0,
+      "canonicalization_failed_interleaved_join_uses_nontrivial_segment_count": 0,
+      "canonicalization_failed_join_has_external_ref_count": 0,
+      "canonicalization_failed_multiple_payload_entries": 0,
+      "canonicalization_failed_nested_tail_escape": 0,
+      "canonicalization_failed_nonterminal_join_label": 0,
+      "canonicalization_failed_payload_crosses_join_count": 0,
+      "canonicalized_guarded_tail_shape_count": 0,
+      "canonicalized_interleaved_join_use_count": 0,
+      "canonicalized_local_nonfallthrough_alias_count": 0,
+      "cleanup_boundary_label_count": 0,
+      "cleanup_budget_skip_count": 3,
+      "cleanup_family_binding_init_count": 0,
+      "cleanup_family_dead_binding_count": 1,
+      "cleanup_family_stmt_canonical_count": 1,
+      "cleanup_loopish_rewrite_count": 0,
+      "cleanup_stmt_fold_count": 1,
+      "compare_chain_dispatcher_count": 0,
+      "condition_fold_and_count": 0,
+      "condition_fold_or_count": 0,
+      "condition_fold_rejected_side_effect": 3,
+      "conditional_region_candidate_count": 0,
+      "conditional_region_promoted_count": 0,
+      "discovery_rejected_noncanonical_layout_count": 0,
+      "discovery_seen_guarded_tail_like_shape_count": 0,
+      "dispatcher_proof_completed_count": 0,
+      "dispatcher_proof_failed_count": 0,
+      "dispatcher_proof_unit_count": 0,
+      "dispatcher_shape_recovered_count": 0,
+      "entry_param_promotion_spill_rename_count": 0,
+      "fas_virtual_goto_count": 0,
+      "forced_linear_structuring_count": 0,
+      "ghidra_action_blockgraph_structuring_count": 1,
+      "ghidra_action_funcdata_build_count": 1,
+      "ghidra_action_heritage_value_recovery_count": 1,
+      "ghidra_action_normalize_count": 1,
+      "ghidra_action_printc_count": 1,
+      "ghidra_action_prototype_types_count": 1,
+      "ghidra_action_stage_count": 6,
+      "ghidra_clean_room_pipeline_complete_count": 1,
+      "guarded_tail_candidate_count": 0,
+      "guarded_tail_exported_binding_count": 0,
+      "guarded_tail_promoted_count": 0,
+      "guarded_tail_rejected_alias_interleave_conflict_count": 0,
+      "guarded_tail_rejected_ambiguous_follow_count": 0,
+      "guarded_tail_rejected_missing_terminal_join_count": 0,
+      "guarded_tail_rejected_side_effectful_callee_count": 0,
+      "guarded_tail_rejected_side_entry_conflict_count": 0,
+      "guarded_tail_replacement_plan_candidate_count": 0,
+      "guarded_tail_replacement_plan_completed_count": 0,
+      "guarded_tail_replacement_plan_merge_created_count": 0,
+      "guarded_tail_replacement_plan_rejected_missing_merge_count": 0,
+      "guarded_tail_replacement_plan_rejected_unstable_read_count": 0,
+      "guarded_tail_replacement_read_count": 0,
+      "guarded_tail_replacement_read_rejected_nondominated_count": 0,
+      "guarded_tail_replacement_read_rejected_nonremovable_op_count": 0,
+      "guarded_tail_replacement_read_rewritten_count": 0,
+      "gvn_join_preserved_count": 0,
+      "home_slot_promoted_count": 1,
+      "indirect_surface_preserved_count": 0,
+      "indirect_target_set_refined_count": 0,
+      "interproc_signature_constraint_rounds": 0,
+      "invalid_pcode_shape_count": 0,
+      "ir_invariant_violation_count": 0,
+      "join_web_declined_budget_count": 0,
+      "join_web_declined_cfg_mismatch_count": 0,
+      "join_web_declined_edge_copy_count": 0,
+      "join_web_declined_entry_value_count": 0,
+      "join_web_declined_excluded_register_count": 0,
+      "join_web_declined_guarded_write_count": 0,
+      "join_web_declined_loop_head_count": 0,
+      "join_web_declined_partial_width_count": 0,
+      "join_web_declined_reevaluation_count": 0,
+      "join_web_declined_validation_count": 0,
+      "join_web_inconsistent_count": 0,
+      "join_web_inconsistent_function_count": 0,
+      "join_web_offsite_change_count": 0,
+      "join_web_repaired_count": 0,
+      "join_web_repaired_function_count": 0,
+      "loop_control_explicit_reducer_count": 0,
+      "loop_control_rewrite_break_count": 0,
+      "loop_control_rewrite_continue_count": 0,
+      "loop_control_rewrite_skipped_nested_scope_count": 0,
+      "loop_for_lowered_count": 0,
+      "loop_lowering_reentry_declined_count": 0,
+      "loop_multi_exit_break_count": 0,
+      "loop_multi_tail_dowhile_lowered_count": 0,
+      "loop_while_subgraph_lowered_count": 0,
+      "materialization_inline_suppressed_count": 39,
+      "materialization_stabilized_count": 62,
+      "max_structuring_scc_component_size": 1,
+      "memory_fact_prefilter_skip_count": 0,
+      "memory_slot_cheap_exit_count": 0,
+      "normalize_duration_ms": 65,
+      "object_root_fact_promotion_count": 2,
+      "object_root_recovered_count": 2,
+      "object_shape_recovered_count": 0,
+      "pass_metrics": {
+        "aggregate_alias_access_rewrite": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.001041
+        },
+        "aggregate_fields": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.139834
+        },
+        "bit_consume_dead_code": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.005542
+        },
+        "branch_prefix_hoist": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.000583
+        },
+        "break_continue_recovery": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.000583
+        },
+        "byte_sum_index_trunc": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.005833
+        },
+        "callsite_type_prop": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 5,
+          "total_time_ms": 0.037542000000000006
+        },
+        "canonicalize_extension_binding_casts": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.0015409999999999998
+        },
+        "canonicalize_minmax_final": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 8.3e-05
+        },
+        "canonicalize_orphaned_stack_slot_names": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.000875
+        },
+        "canonicalize_unsigned_compare_binding_casts": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.00175
+        },
+        "cast_elision": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 2,
+          "total_time_ms": 0.003541
+        },
+        "cleanup": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.11541699999999999
+        },
+        "cleanup_dead_binding_init_1": {
+          "changed_count": 1,
+          "locals_reduced": 59,
+          "stmts_reduced": 17,
+          "total_invocations": 1,
+          "total_time_ms": 0.022625000000000003
+        },
+        "cleanup_empty_ifs_final": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.0006659999999999999
+        },
+        "cleanup_standalone_12": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.046042
+        },
+        "cleanup_stmt_fold_init_1": {
+          "changed_count": 1,
+          "locals_reduced": 0,
+          "stmts_reduced": 52,
+          "total_invocations": 1,
+          "total_time_ms": 0.253791
+        },
+        "collapse_cdq_signed_mod": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.001917
+        },
+        "conditional_const": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.017499999999999998
+        },
+        "conditional_move": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.002167
+        },
+        "constant_folding": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.000917
+        },
+        "constant_ptr_recovery": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.0024590000000000002
+        },
+        "copy_propagation": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.015583
+        },
+        "cse": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.006083
+        },
+        "dead_flag_cleanup_final": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.010083
+        },
+        "dead_store_elimination": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.0024159999999999997
+        },
+        "defuse_dead_assignment": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.0011250000000000001
+        },
+        "defuse_dead_assignment_after_ptr_arith": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.0026249999999999997
+        },
+        "deindirect": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.002666
+        },
+        "double_precision_reconstruction": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.005666
+        },
+        "dowhile_decrement_condition_norm": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.000375
+        },
+        "elide_unused_popcount": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.000791
+        },
+        "eliminate_dead_temp_after_cdq": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.000791
+        },
+        "eliminate_redundant_var_assigns_final": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.00029099999999999997
+        },
+        "entry_param_promotion": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.025584000000000003
+        },
+        "expand_load": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.001
+        },
+        "flag_recovery": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.016082999999999997
+        },
+        "float_sign": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.001333
+        },
+        "gvn_join_hoist": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.001708
+        },
+        "heritage_value_recovery": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 64.379084
+        },
+        "hoist_param_alias_copies": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.000375
+        },
+        "ignore_nan": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.001083
+        },
+        "interproc_callsite_arity": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.001375
+        },
+        "iv_recovery": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.0015409999999999998
+        },
+        "join_coalescing": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.001167
+        },
+        "jump_resolver": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.000542
+        },
+        "licm": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.001667
+        },
+        "loop_condition_temp_inline_late": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.0006670000000000001
+        },
+        "loop_condition_trailing_temp_inline": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.001083
+        },
+        "memory_heritage": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.005084
+        },
+        "memory_recovery": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.41579099999999997
+        },
+        "memory_slot_surfacing_full": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 64.37025
+        },
+        "merge": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.091209
+        },
+        "nz_mask_simplification": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.000834
+        },
+        "or_compare": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.000875
+        },
+        "post_assign_value_representative": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.001917
+        },
+        "post_structuring_cleanup": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.000125
+        },
+        "proto_recovery": {
+          "changed_count": 0,
+          "locals_reduced": 59,
+          "stmts_reduced": 69,
+          "total_invocations": 1,
+          "total_time_ms": 0.29341700000000004
+        },
+        "prune_unused_bindings_final": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.003625
+        },
+        "prune_unused_temp_after_cdq": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.00075
+        },
+        "ptr_arith_recovery": {
+          "changed_count": 1,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.182041
+        },
+        "recognize_magic_division": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.003209
+        },
+        "redundant_load_elimination": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.012542
+        },
+        "remove_callee_save_prologue_epilogue": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.003084
+        },
+        "remove_dead_callee_param_loads": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.001
+        },
+        "remove_entry_register_spills": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.00033299999999999996
+        },
+        "remove_entry_stack_scaffold_stores": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.001792
+        },
+        "remove_entry_stack_scaffold_stores_late": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.00029099999999999997
+        },
+        "rescue_undeclared_bindings": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.003084
+        },
+        "rescue_undeclared_bindings_final": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.001375
+        },
+        "rule_normalization": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.003291
+        },
+        "sccp": {
+          "changed_count": 1,
+          "locals_reduced": 1,
+          "stmts_reduced": 2,
+          "total_invocations": 1,
+          "total_time_ms": 0.063416
+        },
+        "single_pred_label_inline": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.000916
+        },
+        "split_flow_pass": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.0045839999999999995
+        },
+        "strip_redundant_assign_casts_init_1": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.006875
+        },
+        "subfloat_flow": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.002334
+        },
+        "subflow_pruning_early": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.007542
+        },
+        "subflow_pruning_final": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.007167
+        },
+        "subvar_flow_pass": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.010667
+        },
+        "subvar_trim": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.002792
+        },
+        "switch_norm": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.000709
+        },
+        "three_way_compare": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.0013340000000000001
+        },
+        "type_constraint_prop": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 5,
+          "total_time_ms": 0.024291999999999998
+        },
+        "type_early": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.117625
+        },
+        "type_inference": {
+          "changed_count": 1,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 5,
+          "total_time_ms": 0.08283399999999999
+        },
+        "use_driven_type_infer": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 5,
+          "total_time_ms": 0.08583100000000002
+        },
+        "variable_merge": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.017583
+        },
+        "variadic_stack_region": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.0029579999999999997
+        },
+        "zero_index_deref_after_aggregate_fields": {
+          "changed_count": 0,
+          "locals_reduced": 0,
+          "stmts_reduced": 0,
+          "total_invocations": 1,
+          "total_time_ms": 0.0007080000000000001
+        }
+      },
+      "pass_rerun_skipped_by_preservation_count": 1,
+      "pe_admission_profile_mismatch_count": 0,
+      "preserved_temp_copyprop_skip_count": 0,
+      "preserved_temp_prune_blocked_count": 0,
+      "procedure_summary_contracted_count": 0,
+      "procedure_summary_import_thunk_count": 0,
+      "procedure_summary_tail_wrapper_count": 0,
+      "promoted_region_count": 1,
+      "promotion_candidate_count": 1,
+      "promotion_rejected_by_gate_count": 0,
+      "promotion_rejected_by_shape_count": 0,
+      "promotion_rejected_by_shape_empty_nonterminal_tail_count": 0,
+      "promotion_rejected_by_shape_missing_terminal_join_target_count": 0,
+      "proof_payload_direct_emit_count": 0,
+      "prototype_summary_refined_count": 0,
+      "prototype_summary_round_count": 0,
+      "raw_pcode_compat_import_count": 0,
+      "region_emit_ready_failed_count": 0,
+      "region_linearize_rejected_body_lowering_conditional_tail_ambiguous_multiple_follows_count": 0,
+      "region_linearize_rejected_body_lowering_conditional_tail_arm_body_lowering_failed_count": 0,
+      "region_linearize_rejected_body_lowering_conditional_tail_both_arms_body_lowering_failed_count": 0,
+      "region_linearize_rejected_body_lowering_conditional_tail_complex_arm_shape_count": 0,
+      "region_linearize_rejected_body_lowering_conditional_tail_depth_or_budget_exhausted_count": 0,
+      "region_linearize_rejected_body_lowering_conditional_tail_exit_mismatch_count": 0,
+      "region_linearize_rejected_body_lowering_conditional_tail_follow_beyond_window_count": 0,
+      "region_linearize_rejected_body_lowering_conditional_tail_follow_tail_lowering_failed_count": 0,
+      "region_linearize_rejected_body_lowering_conditional_tail_no_common_follow_in_window_count": 0,
+      "region_linearize_rejected_body_lowering_conditional_tail_one_arm_body_lowering_failed_count": 0,
+      "region_linearize_rejected_body_lowering_conditional_tail_side_entry_or_exit_count": 0,
+      "region_linearize_rejected_body_lowering_failed_count": 0,
+      "region_linearize_rejected_body_lowering_revisit_cycle_count": 0,
+      "region_linearize_rejected_body_lowering_successor_inline_rejected_count": 0,
+      "region_linearize_rejected_body_lowering_unsupported_terminator_count": 0,
+      "region_linearize_rejected_irreducible_cfg_count": 0,
+      "region_linearize_rejected_no_exit_count": 0,
+      "region_linearize_rejected_non_advancing_count": 0,
+      "region_linearize_rejected_non_structuring_failure_count": 0,
+      "region_linearize_structuring_count": 0,
+      "region_proof_candidate_count": 1,
+      "region_proof_completed_count": 1,
+      "rejected_external_entry": 0,
+      "rejected_loop_or_switch_target": 0,
+      "rejected_must_emit_label": 0,
+      "rejected_must_emit_label_owner_conflict": 0,
+      "rejected_must_emit_label_surviving_external_ref": 0,
+      "rejected_must_emit_label_surviving_middle_ref": 0,
+      "rejected_not_single_pred_succ": 0,
+      "render_duration_ms": 0,
+      "rendered_code_len": 725,
+      "replacement_plan_candidate_count": 98,
+      "replacement_plan_completed_count": 1,
+      "replacement_plan_merge_binding_count": 0,
+      "replacement_plan_rejected_alias_unsafe_count": 97,
+      "replacement_plan_rejected_dead_temp_representative_count": 0,
+      "replacement_plan_rejected_missing_merge_count": 0,
+      "replacement_plan_rejected_representative_root_attribution_count": 0,
+      "replacement_plan_rejected_temp_only_representative_lifecycle_count": 0,
+      "representative_downgrade_count": 1,
+      "representative_downgrade_join_conflict_count": 0,
+      "representative_downgrade_no_aliassafe_source_count": 0,
+      "resource_condition_recovery_subcalls_peak": 18,
+      "resource_condition_recovery_subcalls_trip_count": 0,
+      "resource_nir_build_work_peak": 241,
+      "resource_normalize_work_peak": 764,
+      "resource_render_work_peak": 725,
+      "resource_sese_region_proof_calls_peak": 7,
+      "resource_sese_region_proof_calls_trip_count": 0,
+      "resource_structuring_total_work_peak": 44,
+      "resource_structuring_total_work_trip_count": 0,
+      "resource_varnode_lowering_work_peak": 31,
+      "resource_varnode_lowering_work_trip_count": 0,
+      "rule_block_if_no_exit_accepted_count": 0,
+      "rule_block_if_no_exit_count": 0,
+      "sccp_skipped_by_admission_count": 0,
+      "security_cookie_fold_count": 0,
+      "sese_child_localized_linear_count": 0,
+      "structuring_duration_ms": 0,
+      "structuring_force_linear_explicit_count": 0,
+      "structuring_force_linear_extreme_budget_count": 0,
+      "structuring_force_linear_irreducible_budget_count": 0,
+      "structuring_irreducible_header_count": 0,
+      "structuring_irreducible_scc_count": 0,
+      "structuring_orphan_goto_localized_count": 0,
+      "structuring_orphan_goto_unrepairable_count": 0,
+      "structuring_reason_budget_count": 0,
+      "structuring_reason_follow_failure_count": 0,
+      "structuring_reason_irreducible_count": 0,
+      "structuring_reason_loop_exit_count": 0,
+      "structuring_reason_region_legality_count": 0,
+      "structuring_reason_switch_shape_count": 0,
+      "structuring_scc_component_count": 7,
+      "structuring_select_bad_edge_count": 0,
+      "structuring_sese_orphan_goto_fallback_count": 0,
+      "surface_binding_promoted_count": 0,
+      "surface_fact_promotion_count": 0,
+      "switch_emit_ready_failed_count": 0,
+      "switch_fallthrough_detected_count": 0,
+      "typed_fact_conflict_count": 662,
+      "typed_fact_evidence_count": 5,
+      "typed_object_shape_refined_count": 0,
+      "unsupported_external_target_count": 0,
+      "unsupported_indirect_call_count": 0,
+      "unsupported_indirect_control_count": 0,
+      "va_start_recovered_count": 0,
+      "validated_pcode_op_count": 112,
+      "variable_split_candidate_count": 1,
+      "variable_split_declined_count": 0,
+      "variable_split_name_count": 1,
+      "variable_split_new_variable_count": 1,
+      "variadic_stack_region_fold_count": 0,
+      "wide_dead_assignment_rerun_admitted_count": 0,
+      "wide_dead_assignment_rerun_skipped_by_admission_count": 0,
+      "wrapper_summary_fold_count": 0
+    },
+    "preview_hint_stats": {
+      "debug_struct_field_hits": 0,
+      "debug_struct_promotions": 0,
+      "derived_origin_type_hits": 0,
+      "explicit_local_name_hits": 0,
+      "explicit_local_type_hits": 0,
+      "explicit_param_name_hits": 0,
+      "explicit_param_type_hits": 0,
+      "explicit_register_local_name_hits": 0,
+      "explicit_return_type_hit": 0,
+      "local_surface_hits": 0,
+      "pointer_alias_hits": 0
+    },
+    "size": 0,
+    "variables": [
+      {
+        "arg_index": 0,
+        "kind": "arg",
+        "name": "param_1",
+        "size": 8,
+        "stack_offset": null,
+        "type": "struct s4 *",
+        "type_shape": {
+          "kind": "pointer",
+          "pointee": {
+            "fields": [
+              {
+                "byte_offset": 0,
+                "name": "field_0",
+                "shape": {
+                  "bits": 8,
+                  "kind": "int",
+                  "signed": false
+                }
+              },
+              {
+                "byte_offset": 1,
+                "name": "field_1",
+                "shape": {
+                  "bits": 8,
+                  "kind": "int",
+                  "signed": false
+                }
+              },
+              {
+                "byte_offset": 2,
+                "name": "field_2",
+                "shape": {
+                  "bits": 8,
+                  "kind": "int",
+                  "signed": false
+                }
+              },
+              {
+                "byte_offset": 3,
+                "name": "field_3",
+                "shape": {
+                  "bits": 8,
+                  "kind": "int",
+                  "signed": false
+                }
+              }
+            ],
+            "kind": "aggregate",
+            "layout_complete": false,
+            "observed_size": 4
+          }
+        }
+      },
+      {
+        "arg_index": 1,
+        "kind": "arg",
+        "name": "param_2",
+        "size": 8,
+        "stack_offset": null,
+        "type": "unsigned long long",
+        "type_shape": {
+          "bits": 64,
+          "kind": "int",
+          "signed": false
+        }
+      },
+      {
+        "arg_index": null,
+        "kind": "stack",
+        "name": "home_0",
+        "size": 8,
+        "stack_offset": 0,
+        "type": "unsigned long long",
+        "type_shape": {
+          "bits": 64,
+          "kind": "int",
+          "signed": false
+        }
+      },
+      {
+        "arg_index": null,
+        "kind": "reg",
+        "name": "xVar14",
+        "size": 8,
+        "stack_offset": null,
+        "type": "long long",
+        "type_evidence": {
+          "agreement": "exact",
+          "definitions": 5,
+          "joined_type": {
+            "bits": 64,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        "type_shape": {
+          "bits": 64,
+          "kind": "int",
+          "signed": true
+        }
+      },
+      {
+        "arg_index": null,
+        "kind": "reg",
+        "name": "tmp_140003000",
+        "size": 8,
+        "stack_offset": null,
+        "type": "uint *",
+        "type_shape": {
+          "kind": "pointer",
+          "pointee": {
+            "bits": 32,
+            "kind": "int",
+            "signed": false
+          }
+        }
+      },
+      {
+        "arg_index": null,
+        "kind": "reg",
+        "name": "xVar13",
+        "size": 1,
+        "stack_offset": null,
+        "type": "uchar",
+        "type_evidence": {
+          "agreement": "exact",
+          "definitions": 1,
+          "joined_type": {
+            "bits": 8,
+            "kind": "int",
+            "signed": false
+          }
+        },
+        "type_shape": {
+          "bits": 8,
+          "kind": "int",
+          "signed": false
+        }
+      }
+    ]
+  }
+]

@@ -1,0 +1,27 @@
+[
+  {
+    "address": "0x201470",
+    "bytes": "83 e6 0f",
+    "instruction": "and ESI,0xf"
+  },
+  {
+    "address": "0x201473",
+    "bytes": "74 1a",
+    "instruction": "jz 0x20148f"
+  },
+  {
+    "address": "0x201475",
+    "bytes": "89 f1",
+    "instruction": "mov ECX,ESI"
+  },
+  {
+    "address": "0x201477",
+    "bytes": "31 c0",
+    "instruction": "xor EAX,EAX"
+  },
+  {
+    "address": "0x201479",
+    "bytes": "31 d2",
+    "instruction": "xor EDX,EDX"
+  }
+]

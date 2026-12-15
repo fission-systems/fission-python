@@ -1,6 +1,7 @@
 /target/
 /dist/
 /.venv/
+/.ci-venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/

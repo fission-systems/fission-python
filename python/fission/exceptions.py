@@ -7,6 +7,7 @@ native analysis code and Python code share the exact same types.
 from ._native import (
     AnalysisError,
     AnalysisTimeoutError,
+    BinaryClosedError,
     BinaryLoadError,
     CancelledError,
     DecompilationError,
@@ -23,6 +24,7 @@ from ._native import (
 __all__ = [
     "FissionError",
     "BinaryLoadError",
+    "BinaryClosedError",
     "AnalysisError",
     "InvalidAddressError",
     "FunctionNotFoundError",

@@ -2,7 +2,7 @@
 name = "fission-python"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.95"
 authors = ["Fission Systems"]
 description = "Python bindings and SDK for the Fission binary analysis engine"
 repository = "https://github.com/fission-systems/fission-python"

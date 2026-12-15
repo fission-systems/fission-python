@@ -1,17 +1,10 @@
-//! Binary loading, session ownership, and binary/symbol inventory.
+//! Binary loading, session ownership, caching, and binary/symbol inventory.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 
-use fission_decompiler::PcodeFunction;
-use fission_loader::loader::function_view::{
-    canonical_functions_sorted, canonical_view_counts, discovered_functions_sorted,
-};
-use fission_loader::loader::packers::unpack_static;
-use fission_loader::loader::{FunctionInfo, LoadedBinary, LoaderSymbolKind};
-use fission_static::analysis::decomp::facts::FactStore;
-use fission_static::analysis::discover_functions_with_runtime;
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes};
 
@@ -21,119 +14,348 @@ use crate::decompiler::{
     decompile_one,
 };
 use crate::disassembler::{disassemble_function as disassemble_function_impl, disassemble_window};
+use crate::engine::{
+    FactStore, FunctionInfo, LoadedBinary, LoaderSymbolKind, PcodeFunction,
+    canonical_functions_sorted, canonical_view_counts, discover_functions_with_runtime,
+    discovered_functions_sorted, require_runtime_resources, unpack_static,
+};
 use crate::error::{SdkError, SdkResult, format_chain, guard};
 use crate::types::{
-    AnalysisOptions, BinaryInfo, Function, Instruction, Section, Symbol, architecture_name,
-    parse_address,
+    AnalysisOptions, BinaryInfo, CacheInfo, Function, Instruction, Section, Symbol,
+    architecture_name, parse_address,
 };
 
-/// Per-session cached analysis state shared by all Python handles to one binary.
-pub(crate) struct SessionState {
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn read_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn write_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    lock.write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+struct CacheEntry<T> {
+    value: Arc<T>,
+    bytes: usize,
+}
+
+struct BoundedCache<T> {
+    entries: HashMap<u64, CacheEntry<T>>,
+    order: VecDeque<u64>,
+    bytes: usize,
+    hits: u64,
+    misses: u64,
+}
+
+impl<T> Default for BoundedCache<T> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            bytes: 0,
+            hits: 0,
+            misses: 0,
+        }
+    }
+}
+
+impl<T> BoundedCache<T> {
+    fn get(&mut self, key: u64) -> Option<Arc<T>> {
+        if let Some(entry) = self.entries.get(&key) {
+            self.hits += 1;
+            Some(Arc::clone(&entry.value))
+        } else {
+            self.misses += 1;
+            None
+        }
+    }
+
+    fn insert(
+        &mut self,
+        key: u64,
+        value: Arc<T>,
+        bytes: usize,
+        max_entries: Option<usize>,
+        max_bytes: Option<usize>,
+    ) {
+        if max_entries == Some(0) || max_bytes == Some(0) {
+            return;
+        }
+        if let Some(previous) = self.entries.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(previous.bytes);
+            self.order.retain(|existing| *existing != key);
+        }
+        if let Some(limit) = max_bytes
+            && bytes > limit
+        {
+            return;
+        }
+        while !self.entries.is_empty()
+            && (max_entries.is_some_and(|limit| self.entries.len() >= limit)
+                || max_bytes.is_some_and(|limit| self.bytes.saturating_add(bytes) > limit))
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(removed.bytes);
+            }
+        }
+        self.entries.insert(key, CacheEntry { value, bytes });
+        self.order.push_back(key);
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.bytes = 0;
+        self.hits = 0;
+        self.misses = 0;
+    }
+}
+
+struct FunctionsCache {
+    include_nonuser: bool,
+    functions: Arc<Vec<Function>>,
+}
+
+#[derive(Default)]
+struct Caches {
+    functions: Option<FunctionsCache>,
+    facts: Option<(bool, Arc<FactStore>)>,
+    ir: BoundedCache<PcodeFunction>,
+    decomp: BoundedCache<DecompilationData>,
+}
+
+impl Caches {
+    fn clear(&mut self) {
+        self.functions = None;
+        self.facts = None;
+        self.ir.clear();
+        self.decomp.clear();
+    }
+
+    fn total_bytes(&self) -> usize {
+        self.ir.bytes.saturating_add(self.decomp.bytes)
+    }
+}
+
+/// Immutable binary data plus independently synchronized options and caches.
+pub(crate) struct BinaryInner {
     pub(crate) binary: LoadedBinary,
-    pub(crate) options: AnalysisOptions,
     pub(crate) path: String,
     pub(crate) input_size: usize,
     pub(crate) unpacked_from: Option<String>,
-    pub(crate) info_cache: Option<BinaryInfo>,
-    functions_cache: Option<(bool, Arc<Vec<Function>>)>,
-    facts: Option<(bool, Arc<FactStore>)>,
-    ir_cache: HashMap<u64, Arc<PcodeFunction>>,
-    decomp_cache: HashMap<u64, Arc<DecompilationData>>,
+    generation: AtomicU64,
+    closed: AtomicBool,
+    info_cache: OnceLock<BinaryInfo>,
+    options: RwLock<AnalysisOptions>,
+    caches: Mutex<Caches>,
 }
 
-impl SessionState {
-    pub(crate) fn info(&mut self) -> BinaryInfo {
-        if let Some(info) = &self.info_cache {
-            return info.clone();
+impl BinaryInner {
+    pub(crate) fn ensure_open(&self) -> SdkResult<()> {
+        if self.closed.load(Ordering::Acquire) {
+            Err(SdkError::Closed(format!(
+                "analysis session for `{}` has been closed",
+                self.path
+            )))
+        } else {
+            Ok(())
         }
-        let info = build_binary_info(
-            &self.binary,
-            &self.path,
-            self.input_size,
-            self.unpacked_from.clone(),
-        );
-        self.info_cache = Some(info.clone());
-        info
     }
 
-    pub(crate) fn functions(&mut self) -> Arc<Vec<Function>> {
-        let include_nonuser = self.options.include_nonuser_functions;
-        if let Some((cached_include, functions)) = &self.functions_cache
-            && *cached_include == include_nonuser
-        {
-            return Arc::clone(functions);
+    pub(crate) fn options_snapshot(&self) -> SdkResult<(u64, AnalysisOptions)> {
+        self.ensure_open()?;
+        let generation = self.generation.load(Ordering::Acquire);
+        let options = read_lock(&self.options).clone();
+        Ok((generation, options))
+    }
+
+    pub(crate) fn current_options(&self) -> AnalysisOptions {
+        read_lock(&self.options).clone()
+    }
+
+    pub(crate) fn is_current(&self, generation: u64) -> bool {
+        !self.closed.load(Ordering::Acquire)
+            && self.generation.load(Ordering::Acquire) == generation
+    }
+
+    fn info(&self) -> BinaryInfo {
+        self.info_cache
+            .get_or_init(|| {
+                build_binary_info(
+                    &self.binary,
+                    &self.path,
+                    self.input_size,
+                    self.unpacked_from.clone(),
+                )
+            })
+            .clone()
+    }
+
+    pub(crate) fn functions(&self) -> SdkResult<Arc<Vec<Function>>> {
+        let (generation, options) = self.options_snapshot()?;
+        let include_nonuser = options.include_nonuser_functions;
+        if let Some(cached) = {
+            let caches = lock(&self.caches);
+            caches
+                .functions
+                .as_ref()
+                .filter(|cache| cache.include_nonuser == include_nonuser)
+                .map(|cache| Arc::clone(&cache.functions))
+        } {
+            return Ok(cached);
         }
         let functions = Arc::new(list_functions(&self.binary, include_nonuser));
-        self.functions_cache = Some((include_nonuser, Arc::clone(&functions)));
-        functions
+        let mut caches = lock(&self.caches);
+        if self.is_current(generation) {
+            caches.functions = Some(FunctionsCache {
+                include_nonuser,
+                functions: Arc::clone(&functions),
+            });
+        }
+        Ok(functions)
     }
 
-    /// Return a cached `FactStore`, building it on first use.
-    pub(crate) fn facts(&mut self, scan_signatures: bool) -> SdkResult<Arc<FactStore>> {
-        if self.options.cache_facts
-            && let Some((cached_scan, facts)) = &self.facts
-            && *cached_scan == scan_signatures
+    pub(crate) fn facts(&self, scan_signatures: bool) -> SdkResult<Arc<FactStore>> {
+        let (generation, options) = self.options_snapshot()?;
+        if options.cache_facts
+            && let Some(cached) = {
+                let caches = lock(&self.caches);
+                caches
+                    .facts
+                    .as_ref()
+                    .filter(|(cached_scan, _)| *cached_scan == scan_signatures)
+                    .map(|(_, facts)| Arc::clone(facts))
+            }
         {
-            return Ok(Arc::clone(facts));
+            return Ok(cached);
         }
-        let facts = if scan_signatures {
+        let facts = Arc::new(if scan_signatures {
             FactStore::from_binary(&self.binary)
         } else {
             FactStore::from_binary_without_signature_matches(&self.binary)
-        };
-        let facts = Arc::new(facts);
-        if self.options.cache_facts {
-            self.facts = Some((scan_signatures, Arc::clone(&facts)));
+        });
+        if options.cache_facts {
+            let mut caches = lock(&self.caches);
+            if self.is_current(generation) {
+                caches.facts = Some((scan_signatures, Arc::clone(&facts)));
+            }
         }
         Ok(facts)
     }
 
     pub(crate) fn cached_ir(&self, address: u64) -> Option<Arc<PcodeFunction>> {
-        self.ir_cache.get(&address).cloned()
+        lock(&self.caches).ir.get(address)
     }
 
-    pub(crate) fn cache_ir(&mut self, address: u64, pcode: Arc<PcodeFunction>) {
-        if self.options.cache_ir {
-            self.ir_cache.insert(address, pcode);
+    pub(crate) fn store_ir(
+        &self,
+        address: u64,
+        pcode: Arc<PcodeFunction>,
+        generation: u64,
+        options: &AnalysisOptions,
+    ) {
+        if !options.cache_ir {
+            return;
         }
+        let bytes = estimate_ir_bytes(&pcode);
+        let mut caches = lock(&self.caches);
+        if !self.is_current(generation) {
+            return;
+        }
+        let remaining = options
+            .max_cache_bytes
+            .map(|limit| limit.saturating_sub(caches.decomp.bytes));
+        caches
+            .ir
+            .insert(address, pcode, bytes, options.max_cache_entries, remaining);
     }
 
     pub(crate) fn cached_decompilation(&self, address: u64) -> Option<Arc<DecompilationData>> {
-        if self.options.cache_decompilation {
-            self.decomp_cache.get(&address).cloned()
-        } else {
-            None
-        }
+        lock(&self.caches).decomp.get(address)
     }
 
-    pub(crate) fn cache_decompilation(&mut self, address: u64, data: Arc<DecompilationData>) {
-        if self.options.cache_decompilation {
-            self.decomp_cache.insert(address, data);
+    pub(crate) fn store_decompilation(
+        &self,
+        address: u64,
+        data: Arc<DecompilationData>,
+        generation: u64,
+        options: &AnalysisOptions,
+    ) {
+        if !options.cache_decompilation {
+            return;
         }
+        let bytes = data.estimated_bytes();
+        let mut caches = lock(&self.caches);
+        if !self.is_current(generation) {
+            return;
+        }
+        let remaining = options
+            .max_cache_bytes
+            .map(|limit| limit.saturating_sub(caches.ir.bytes));
+        caches
+            .decomp
+            .insert(address, data, bytes, options.max_cache_entries, remaining);
     }
 
-    pub(crate) fn clear_derived_caches(&mut self) {
-        self.functions_cache = None;
-        self.decomp_cache.clear();
-        if !self.options.cache_ir {
-            self.ir_cache.clear();
-        }
-        if !self.options.cache_facts {
-            self.facts = None;
+    fn clear_caches(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        lock(&self.caches).clear();
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.clear_caches();
+    }
+
+    fn cache_info(&self) -> CacheInfo {
+        let options = self.current_options();
+        let caches = lock(&self.caches);
+        CacheInfo {
+            closed: self.closed.load(Ordering::Acquire),
+            functions_cached: caches.functions.is_some(),
+            facts_cached: caches.facts.is_some(),
+            ir_entries: caches.ir.entries.len(),
+            ir_bytes: caches.ir.bytes,
+            ir_hits: caches.ir.hits,
+            ir_misses: caches.ir.misses,
+            decompilation_entries: caches.decomp.entries.len(),
+            decompilation_bytes: caches.decomp.bytes,
+            decompilation_hits: caches.decomp.hits,
+            decompilation_misses: caches.decomp.misses,
+            estimated_bytes: caches.total_bytes(),
+            max_entries: options.max_cache_entries,
+            max_bytes: options.max_cache_bytes,
         }
     }
 }
 
-pub(crate) struct BinaryInner {
-    pub(crate) state: Mutex<SessionState>,
+fn estimate_ir_bytes(pcode: &PcodeFunction) -> usize {
+    let ops = pcode
+        .blocks
+        .iter()
+        .map(|block| block.ops.len())
+        .sum::<usize>();
+    128usize
+        .saturating_add(pcode.blocks.len().saturating_mul(192))
+        .saturating_add(ops.saturating_mul(128))
 }
 
 /// A loaded binary and its analysis session.
 ///
-/// The same Rust session backs every method and can be shared safely across
-/// Python threads: long operations release the GIL, and access to the session
-/// is synchronized. Cloning a `Binary` in Python (`copy.copy`) returns another
-/// handle to the same session rather than reloading the file.
+/// Immutable binary data is read concurrently without locking. Options use a
+/// short-lived `RwLock` and derived caches use one mutex held only around cache
+/// lookups/inserts, never around decoding or decompilation. Handles cloned in
+/// Python share the same session and caches.
 #[pyclass(name = "Binary", module = "fission._native")]
 #[derive(Clone)]
 pub struct Binary {
@@ -141,21 +363,6 @@ pub struct Binary {
 }
 
 impl Binary {
-    pub(crate) fn lock_state(&self) -> SdkResult<MutexGuard<'_, SessionState>> {
-        self.inner
-            .state
-            .lock()
-            .map_err(|_| SdkError::Internal("binary session lock was poisoned".to_string()))
-    }
-
-    pub(crate) fn with_state<T>(
-        &self,
-        f: impl FnOnce(&mut SessionState) -> SdkResult<T>,
-    ) -> SdkResult<T> {
-        let mut state = self.lock_state()?;
-        f(&mut state)
-    }
-
     fn from_loaded(
         binary: LoadedBinary,
         path: String,
@@ -165,18 +372,15 @@ impl Binary {
     ) -> Self {
         Self {
             inner: Arc::new(BinaryInner {
-                state: Mutex::new(SessionState {
-                    binary,
-                    options,
-                    path,
-                    input_size,
-                    unpacked_from,
-                    info_cache: None,
-                    functions_cache: None,
-                    facts: None,
-                    ir_cache: HashMap::new(),
-                    decomp_cache: HashMap::new(),
-                }),
+                binary,
+                path,
+                input_size,
+                unpacked_from,
+                generation: AtomicU64::new(0),
+                closed: AtomicBool::new(false),
+                info_cache: OnceLock::new(),
+                options: RwLock::new(options),
+                caches: Mutex::new(Caches::default()),
             }),
         }
     }
@@ -187,8 +391,7 @@ impl Binary {
         options: AnalysisOptions,
     ) -> SdkResult<Self> {
         options.validate()?;
-        fission_core::resource_roots::require_runtime_resources()
-            .map_err(|error| SdkError::Load(error.to_string()))?;
+        require_runtime_resources().map_err(|error| SdkError::Load(error.to_string()))?;
 
         let input_size = bytes.len();
         let (analysed_bytes, provenance, unpacked_from) = if options.no_unpack {
@@ -234,6 +437,16 @@ impl Binary {
             SdkError::Load(format!("failed to read binary `{display}`: {error}"))
         })?;
         Self::load_bytes(bytes, display, options)
+    }
+
+    fn clear_cache_sync(&self) -> SdkResult<()> {
+        self.inner.ensure_open()?;
+        self.inner.clear_caches();
+        Ok(())
+    }
+
+    fn close_sync(&self) {
+        self.inner.close();
     }
 }
 
@@ -403,15 +616,15 @@ impl FunctionIterator {
     }
 }
 
-fn resolve_function_name(state: &mut SessionState, name: &str) -> SdkResult<u64> {
-    let functions = state.functions();
+fn resolve_function_name(inner: &BinaryInner, name: &str) -> SdkResult<u64> {
+    let functions = inner.functions()?;
     let matches = functions
         .iter()
         .filter(|function| function.name == name)
         .map(|function| function.address)
         .collect::<Vec<_>>();
     let matches = if matches.is_empty() {
-        state
+        inner
             .binary
             .functions
             .iter()
@@ -489,70 +702,115 @@ impl Binary {
     /// Path/name the binary was loaded under.
     #[getter]
     fn path(&self) -> PyResult<String> {
-        self.with_state(|state| Ok(state.path.clone()))
+        self.inner
+            .ensure_open()
+            .map(|()| self.inner.path.clone())
             .map_err(SdkError::into_pyerr)
     }
 
     /// Size in bytes of the original input file/buffer.
     #[getter]
     fn size(&self) -> PyResult<usize> {
-        self.with_state(|state| Ok(state.input_size))
+        self.inner
+            .ensure_open()
+            .map(|()| self.inner.input_size)
             .map_err(SdkError::into_pyerr)
     }
 
     /// Loaded format (`ELF`, `PE`, `Mach-O`, ...).
     #[getter]
     fn format(&self) -> PyResult<String> {
-        self.with_state(|state| Ok(state.binary.format.clone()))
+        self.inner
+            .ensure_open()
+            .map(|()| self.inner.binary.format.clone())
             .map_err(SdkError::into_pyerr)
     }
 
     /// Short architecture name (`x86_64`, `x86`, `arm64`, `arm`, ...).
     #[getter]
     fn arch(&self) -> PyResult<String> {
-        self.with_state(|state| Ok(architecture_name(&state.binary).0))
+        self.inner
+            .ensure_open()
+            .map(|()| architecture_name(&self.inner.binary).0)
             .map_err(SdkError::into_pyerr)
     }
 
     /// Entry point virtual address.
     #[getter]
     fn entry_point(&self) -> PyResult<u64> {
-        self.with_state(|state| Ok(state.binary.entry_point))
+        self.inner
+            .ensure_open()
+            .map(|()| self.inner.binary.entry_point)
             .map_err(SdkError::into_pyerr)
     }
 
     /// Image base virtual address.
     #[getter]
     fn image_base(&self) -> PyResult<u64> {
-        self.with_state(|state| Ok(state.binary.image_base))
+        self.inner
+            .ensure_open()
+            .map(|()| self.inner.binary.image_base)
             .map_err(SdkError::into_pyerr)
+    }
+
+    /// Whether `close()` has been called.
+    #[getter]
+    fn is_closed(&self) -> bool {
+        self.inner.closed.load(Ordering::Acquire)
     }
 
     /// Binary and architecture metadata.
     fn info(&self, py: Python<'_>) -> PyResult<BinaryInfo> {
-        py.detach(|| guard("Binary.info", || self.with_state(|state| Ok(state.info()))))
+        py.detach(|| {
+            guard("Binary.info", || {
+                self.inner.ensure_open()?;
+                Ok(self.inner.info())
+            })
+        })
     }
 
     /// Current analysis options (a copy; use `set_options` to change them).
     #[getter]
     fn options(&self) -> PyResult<AnalysisOptions> {
-        self.with_state(|state| Ok(state.options.clone()))
+        self.inner
+            .ensure_open()
+            .map(|()| self.inner.current_options())
             .map_err(SdkError::into_pyerr)
     }
 
     /// Replace the session's analysis options and drop affected caches.
     fn set_options(&self, options: AnalysisOptions) -> PyResult<()> {
         options.validate().map_err(SdkError::into_pyerr)?;
-        self.with_state(|state| {
-            state.options = options;
-            state.clear_derived_caches();
-            Ok(())
+        self.inner.ensure_open().map_err(SdkError::into_pyerr)?;
+        *write_lock(&self.inner.options) = options;
+        self.inner.generation.fetch_add(1, Ordering::AcqRel);
+        lock(&self.inner.caches).clear();
+        Ok(())
+    }
+
+    /// Drop all derived caches while keeping the loaded binary and session open.
+    fn clear_cache(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| guard("Binary.clear_cache", || self.clear_cache_sync()))
+    }
+
+    /// Close the session: release all caches and reject further analysis.
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| {
+            guard("Binary.close", || {
+                self.close_sync();
+                Ok(())
+            })
         })
-        .map_err(SdkError::into_pyerr)
+    }
+
+    /// Snapshot of cache counts, hit/miss statistics and configured limits.
+    fn cache_info(&self) -> CacheInfo {
+        self.inner.cache_info()
     }
 
     /// All mapped sections.
     fn sections(&self, py: Python<'_>) -> PyResult<Vec<Py<Section>>> {
+        self.inner.ensure_open().map_err(SdkError::into_pyerr)?;
         let info = self.info(py)?;
         info.sections
             .into_iter()
@@ -562,11 +820,7 @@ impl Binary {
 
     /// Discovered functions in address order.
     fn functions(&self, py: Python<'_>) -> PyResult<Vec<Py<Function>>> {
-        let functions = py.detach(|| {
-            guard("Binary.functions", || {
-                self.with_state(|state| Ok(state.functions()))
-            })
-        })?;
+        let functions = py.detach(|| guard("Binary.functions", || self.inner.functions()))?;
         functions
             .iter()
             .cloned()
@@ -576,11 +830,7 @@ impl Binary {
 
     /// Lazy iterator over the function inventory.
     fn iter_functions(&self, py: Python<'_>) -> PyResult<FunctionIterator> {
-        let functions = py.detach(|| {
-            guard("Binary.iter_functions", || {
-                self.with_state(|state| Ok(state.functions()))
-            })
-        })?;
+        let functions = py.detach(|| guard("Binary.iter_functions", || self.inner.functions()))?;
         Ok(FunctionIterator {
             functions,
             index: 0,
@@ -613,108 +863,99 @@ impl Binary {
         }
         py.detach(|| {
             guard("Binary.function", || {
-                self.with_state(|state| {
-                    match (parsed, name.as_deref()) {
-                        (None, None) => Err(SdkError::InvalidOption(
-                            "function() requires an address or a name".to_string(),
-                        )),
-                        (Some(address), None) => {
-                            if let Some(info) = state.binary.function_at_exact(address) {
-                                return Ok(function_from_info(&state.binary, info));
-                            }
-                            if let Some(info) = state.binary.function_at(address) {
-                                return Ok(function_from_info(&state.binary, info));
-                            }
-                            Err(SdkError::FunctionNotFound(format!(
-                                "no function found at address 0x{address:x}"
-                            )))
+                self.inner.ensure_open()?;
+                match (parsed, name.as_deref()) {
+                    (None, None) => Err(SdkError::InvalidOption(
+                        "function() requires an address or a name".to_string(),
+                    )),
+                    (Some(address), None) => {
+                        if let Some(info) = self.inner.binary.function_at_exact(address) {
+                            return Ok(function_from_info(&self.inner.binary, info));
                         }
-                        (Some(address), Some(name)) => {
-                            if let Some(info) = state.binary.function_at_exact(address) {
-                                let function = function_from_info(&state.binary, info);
-                                if function.name == name {
-                                    return Ok(function);
-                                }
-                                return Err(SdkError::FunctionNotFound(format!(
-                                    "function at 0x{address:x} is named `{}`, not `{name}`",
-                                    function.name
-                                )));
-                            }
-                            Err(SdkError::FunctionNotFound(format!(
-                                "no function found at address 0x{address:x}"
-                            )))
+                        if let Some(info) = self.inner.binary.function_at(address) {
+                            return Ok(function_from_info(&self.inner.binary, info));
                         }
-                        (None, Some(name)) => {
-                            let functions = state.functions();
-                            let matches = functions
-                                .iter()
-                                .filter(|function| function.name == name)
-                                .cloned()
-                                .collect::<Vec<_>>();
-                            match matches.len() {
-                                0 => Err(SdkError::FunctionNotFound(format!(
-                                    "no discovered function is named `{name}`"
-                                ))),
-                                1 => Ok(matches.into_iter().next().expect("checked one match")),
-                                _ => {
-                                    let addresses = matches
-                                        .iter()
-                                        .map(|f| format!("0x{:x}", f.address))
-                                        .collect::<Vec<_>>()
-                                        .join(", ");
-                                    Err(SdkError::FunctionNotFound(format!(
-                                        "`{name}` names several functions ({addresses}); pass an address instead"
-                                    )))
-                                }
+                        Err(SdkError::FunctionNotFound(format!(
+                            "no function found at address 0x{address:x}"
+                        )))
+                    }
+                    (Some(address), Some(name)) => {
+                        if let Some(info) = self.inner.binary.function_at_exact(address) {
+                            let function = function_from_info(&self.inner.binary, info);
+                            if function.name == name {
+                                return Ok(function);
+                            }
+                            return Err(SdkError::FunctionNotFound(format!(
+                                "function at 0x{address:x} is named `{}`, not `{name}`",
+                                function.name
+                            )));
+                        }
+                        Err(SdkError::FunctionNotFound(format!(
+                            "no function found at address 0x{address:x}"
+                        )))
+                    }
+                    (None, Some(name)) => {
+                        let functions = self.inner.functions()?;
+                        let matches = functions
+                            .iter()
+                            .filter(|function| function.name == name)
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        match matches.len() {
+                            0 => Err(SdkError::FunctionNotFound(format!(
+                                "no discovered function is named `{name}`"
+                            ))),
+                            1 => Ok(matches.into_iter().next().expect("checked one match")),
+                            _ => {
+                                let addresses = matches
+                                    .iter()
+                                    .map(|f| format!("0x{:x}", f.address))
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                Err(SdkError::FunctionNotFound(format!(
+                                    "`{name}` names several functions ({addresses}); pass an address instead"
+                                )))
                             }
                         }
                     }
-                })
+                }
             })
         })
     }
 
-    /// Function at an exact address, or `None`.
+    /// Function at an address or containing an address, or `None`.
     fn function_at(&self, address: &Bound<'_, PyAny>) -> PyResult<Option<Function>> {
         let address = parse_address(address).map_err(SdkError::into_pyerr)?;
-        let result = self
-            .with_state(|state| {
-                Ok(state
-                    .binary
-                    .function_at(address)
-                    .map(|info| function_from_info(&state.binary, info)))
-            })
-            .map_err(SdkError::into_pyerr)?;
-        // `.function_at` also finds containing functions; callers asking for
-        // an exact start use `function_at_exact`.
-        Ok(result)
+        self.inner.ensure_open().map_err(SdkError::into_pyerr)?;
+        Ok(self
+            .inner
+            .binary
+            .function_at(address)
+            .map(|info| function_from_info(&self.inner.binary, info)))
     }
 
     /// Function whose entry address is exactly `address`, or `None`.
     fn function_at_exact(&self, address: &Bound<'_, PyAny>) -> PyResult<Option<Function>> {
         let address = parse_address(address).map_err(SdkError::into_pyerr)?;
-        let result = self
-            .with_state(|state| {
-                Ok(state
-                    .binary
-                    .function_at_exact(address)
-                    .map(|info| function_from_info(&state.binary, info)))
-            })
-            .map_err(SdkError::into_pyerr)?;
-        Ok(result)
+        self.inner.ensure_open().map_err(SdkError::into_pyerr)?;
+        Ok(self
+            .inner
+            .binary
+            .function_at_exact(address)
+            .map(|info| function_from_info(&self.inner.binary, info)))
     }
 
     /// Imported functions.
     fn imports(&self, py: Python<'_>) -> PyResult<Vec<Py<Function>>> {
         let functions = py.detach(|| {
             guard("Binary.imports", || {
-                self.with_state(|state| {
-                    Ok(state
-                        .binary
-                        .imports()
-                        .map(|info| function_from_info(&state.binary, info))
-                        .collect::<Vec<_>>())
-                })
+                self.inner.ensure_open()?;
+                Ok(self
+                    .inner
+                    .binary
+                    .imports()
+                    .map(|info| function_from_info(&self.inner.binary, info))
+                    .collect::<Vec<_>>())
             })
         })?;
         functions
@@ -727,13 +968,13 @@ impl Binary {
     fn exports(&self, py: Python<'_>) -> PyResult<Vec<Py<Function>>> {
         let functions = py.detach(|| {
             guard("Binary.exports", || {
-                self.with_state(|state| {
-                    Ok(state
-                        .binary
-                        .exports()
-                        .map(|info| function_from_info(&state.binary, info))
-                        .collect::<Vec<_>>())
-                })
+                self.inner.ensure_open()?;
+                Ok(self
+                    .inner
+                    .binary
+                    .exports()
+                    .map(|info| function_from_info(&self.inner.binary, info))
+                    .collect::<Vec<_>>())
             })
         })?;
         functions
@@ -746,7 +987,8 @@ impl Binary {
     fn symbols(&self, py: Python<'_>) -> PyResult<Vec<Py<Symbol>>> {
         let symbols = py.detach(|| {
             guard("Binary.symbols", || {
-                self.with_state(|state| Ok(collect_symbols(&state.binary)))
+                self.inner.ensure_open()?;
+                Ok(collect_symbols(&self.inner.binary))
             })
         })?;
         symbols
@@ -766,10 +1008,9 @@ impl Binary {
         let address = parse_address(address).map_err(SdkError::into_pyerr)?;
         py.detach(|| {
             guard("Binary.disassemble", || {
-                self.with_state(|state| {
-                    let count = count.unwrap_or(state.options.disassembly_count);
-                    disassemble_window(state, address, count)
-                })
+                self.inner.ensure_open()?;
+                let count = count.unwrap_or(self.inner.current_options().disassembly_count);
+                disassemble_window(&self.inner.binary, address, count)
             })
         })
     }
@@ -783,7 +1024,8 @@ impl Binary {
         let address = parse_address(address).map_err(SdkError::into_pyerr)?;
         py.detach(|| {
             guard("Binary.disassemble_function", || {
-                self.with_state(|state| disassemble_function_impl(state, address))
+                self.inner.ensure_open()?;
+                disassemble_function_impl(&self.inner.binary, address)
             })
         })
     }
@@ -802,8 +1044,6 @@ impl Binary {
             match parse_address(value) {
                 Ok(parsed) => address_value = Some(parsed),
                 Err(error) => {
-                    // Allow `binary.decompile("main")`: a non-address string is
-                    // treated as a function name selector.
                     if name.is_none()
                         && let Ok(text) = value.extract::<String>()
                     {
@@ -822,14 +1062,13 @@ impl Binary {
         }
         let data = py.detach(|| {
             guard("Binary.decompile", || {
-                self.with_state(|state| {
-                    if address_value.is_none()
-                        && let Some(function_name) = name.as_deref()
-                    {
-                        address_value = Some(resolve_function_name(state, function_name)?);
-                    }
-                    decompile_one(state, address_value.expect("resolved above"))
-                })
+                self.inner.ensure_open()?;
+                let address = match (address_value, name) {
+                    (Some(address), _) => address,
+                    (None, Some(name)) => resolve_function_name(&self.inner, &name)?,
+                    (None, None) => unreachable!("validated above"),
+                };
+                decompile_one(&self.inner, address)
             })
         })?;
         Ok(Decompilation::new(data))
@@ -863,20 +1102,19 @@ impl Binary {
         }
         let data = py.detach(|| {
             guard("Binary.decompile_many", || {
-                self.with_state(|state| {
-                    let mut address_list = Vec::with_capacity(resolved.len());
-                    let mut name_iter = names.iter();
-                    for entry in resolved {
-                        match entry {
-                            Some(address) => address_list.push(address),
-                            None => {
-                                let name = name_iter.next().expect("name accounting");
-                                address_list.push(resolve_function_name(state, name)?);
-                            }
+                self.inner.ensure_open()?;
+                let mut address_list = Vec::with_capacity(resolved.len());
+                let mut name_iter = names.iter();
+                for entry in resolved {
+                    match entry {
+                        Some(address) => address_list.push(address),
+                        None => {
+                            let name = name_iter.next().expect("name accounting");
+                            address_list.push(resolve_function_name(&self.inner, name)?);
                         }
                     }
-                    decompile_many(state, &address_list, parallel)
-                })
+                }
+                decompile_many(&self.inner, &address_list, parallel)
             })
         })?;
         data.into_iter()
@@ -894,7 +1132,8 @@ impl Binary {
     ) -> PyResult<Vec<Py<Decompilation>>> {
         let data = py.detach(|| {
             guard("Binary.decompile_all", || {
-                self.with_state(|state| decompile_all_impl(state, limit, parallel))
+                self.inner.ensure_open()?;
+                decompile_all_impl(&self.inner, limit, parallel)
             })
         })?;
         data.into_iter()
@@ -907,7 +1146,8 @@ impl Binary {
         let address = parse_address(address).map_err(SdkError::into_pyerr)?;
         py.detach(|| {
             guard("Binary.ir", || {
-                self.with_state(|state| generate_ir(state, address))
+                self.inner.ensure_open()?;
+                generate_ir(&self.inner, address)
             })
         })
     }
@@ -924,13 +1164,15 @@ impl Binary {
         let model = model.map(str::to_string);
         py.detach(|| {
             guard("Binary.cfg", || {
-                self.with_state(|state| generate_cfg(state, address, model.as_deref()))
+                self.inner.ensure_open()?;
+                generate_cfg(&self.inner, address, model.as_deref())
             })
         })
     }
 
-    fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
-        slf
+    fn __enter__(slf: PyRef<'_, Self>) -> PyResult<PyRef<'_, Self>> {
+        slf.inner.ensure_open().map_err(SdkError::into_pyerr)?;
+        Ok(slf)
     }
 
     fn __exit__(
@@ -939,19 +1181,18 @@ impl Binary {
         _exc_value: Option<&Bound<'_, PyAny>>,
         _traceback: Option<&Bound<'_, PyAny>>,
     ) -> bool {
+        self.close_sync();
         false
     }
 
     fn __repr__(&self) -> PyResult<String> {
-        self.with_state(|state| {
-            Ok(format!(
-                "Binary(path={:?}, format={:?}, arch={:?}, functions={})",
-                state.path,
-                state.binary.format,
-                architecture_name(&state.binary).0,
-                canonical_view_counts(&state.binary).functions
-            ))
-        })
-        .map_err(SdkError::into_pyerr)
+        self.inner.ensure_open().map_err(SdkError::into_pyerr)?;
+        Ok(format!(
+            "Binary(path={:?}, format={:?}, arch={:?}, functions={})",
+            self.inner.path,
+            self.inner.binary.format,
+            architecture_name(&self.inner.binary).0,
+            canonical_view_counts(&self.inner.binary).functions
+        ))
     }
 }

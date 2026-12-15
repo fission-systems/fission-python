@@ -37,6 +37,10 @@ caches — the analysis session. Handles can be shared across threads.
 | `image_base` | `int` | Image base |
 | `options` | `AnalysisOptions` | Copy of current options (replace with `set_options`) |
 | `set_options(options)` | | Replace options and clear derived caches |
+| `is_closed` | `bool` | Whether `close()` or context exit closed the session |
+| `clear_cache()` | | Drop derived caches, keep the session open |
+| `close()` | | Drop caches and reject further analysis (`BinaryClosedError`) |
+| `cache_info()` | `CacheInfo` | Cache entry/byte counts, hit/miss stats and limits |
 | `info()` | `BinaryInfo` | Binary/architecture metadata |
 | `sections()` | `list[Section]` | Sections |
 | `functions()` | `list[Function]` | Functions in address order |
@@ -59,8 +63,17 @@ or an object with `.address`. `decompile` on an address inside a mapped
 section but not starting a known function renders a synthetic `sub_<addr>`
 function like the CLI. Unmapped addresses raise `InvalidAddressError`.
 
-`Binary` is a context manager. `__exit__` only releases the Python handle; the
-Rust session stays alive while other handles exist.
+`Binary` is a context manager. `__exit__` calls `close()`, clearing all
+caches and causing subsequent operations on any Python handle to raise
+`BinaryClosedError`. `cache_info()` remains callable after close to inspect the
+closed state. Calling `close()` repeatedly is safe.
+
+## `CacheInfo`
+
+`closed`, `functions_cached`, `facts_cached`, `ir_entries`, `ir_bytes`,
+`ir_hits`, `ir_misses`, `decompilation_entries`, `decompilation_bytes`,
+`decompilation_hits`, `decompilation_misses`, `estimated_bytes`, `max_entries`,
+`max_bytes`. Provides `to_dict()` and `to_json(indent=None)`.
 
 ## `AnalysisOptions`
 
@@ -80,13 +93,20 @@ AnalysisOptions(
     no_unpack=False,
     timeout_ms=None,                # alias for decompile_timeout_ms
     language=None,                  # alias for output_language
+    max_cache_entries=256,          # None = unlimited entries
+    max_cache_bytes=67_108_864,     # approximate combined byte budget; None = unlimited
 )
 ```
 
 - `timeout_ms` aliases `decompile_timeout_ms` and `language` aliases
   `output_language`, both in the constructor and as properties.
+- `max_cache_entries` bounds each derived-result cache; `max_cache_bytes`
+  bounds the approximate combined estimated size of IR and decompilation
+  caches. Oldest entries are evicted first.
 - `validate_py()` raises `InvalidOptionError` for invalid values.
-- Use `Binary.set_options()` to update options on a loaded session.
+- Use `Binary.set_options()` to update options on a loaded session; this
+  increments the session generation and clears caches so concurrent in-flight
+  results cannot populate a stale cache.
 
 ## Result models
 
@@ -173,6 +193,7 @@ module, so Python and Rust share the exact same classes.
 | Exception | Condition |
 |---|---|
 | `BinaryLoadError` | File read, format parsing, or resource check failed |
+| `BinaryClosedError` | Operation attempted after `close()`/context exit |
 | `InvalidAddressError` | Address parse failure or unmapped address |
 | `FunctionNotFoundError` | Function/name lookup failed or ambiguous |
 | `DisassemblyError` | Instruction decoding failed |

@@ -1,0 +1,58 @@
+[
+  {
+    "address": "0x140001000",
+    "external_library": null,
+    "is_export": false,
+    "is_import": false,
+    "is_thunk_like": false,
+    "kind": null,
+    "name": "sub_140001000",
+    "name_is_generic": true,
+    "origin": null,
+    "size": 0,
+    "source_section": null,
+    "thunk_target": null
+  },
+  {
+    "address": "0x140001050",
+    "external_library": null,
+    "is_export": false,
+    "is_import": false,
+    "is_thunk_like": false,
+    "kind": null,
+    "name": "sub_140001050",
+    "name_is_generic": true,
+    "origin": null,
+    "size": 0,
+    "source_section": null,
+    "thunk_target": null
+  },
+  {
+    "address": "0x140001080",
+    "external_library": null,
+    "is_export": false,
+    "is_import": false,
+    "is_thunk_like": false,
+    "kind": "entry",
+    "name": "_start",
+    "name_is_generic": false,
+    "origin": "pe-entry",
+    "size": 0,
+    "source_section": null,
+    "thunk_target": null
+  },
+  {
+    "address": "0x1400010c0",
+    "external_library": null,
+    "is_export": false,
+    "is_import": false,
+    "is_thunk_like": false,
+    "kind": null,
+    "name": "sub_1400010c0",
+    "name_is_generic": true,
+    "origin": null,
+    "size": 0,
+    "source_section": null,
+    "thunk_target": null
+  }
+]
