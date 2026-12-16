@@ -216,6 +216,7 @@ class CacheInfo:
     max_bytes: int | None
     option_generation: int
     active_decompilations: int
+    peak_active_decompilations: int
     def to_dict(self) -> dict[str, Any]: ...
     def to_json(self, indent: int | None = None) -> str: ...
 

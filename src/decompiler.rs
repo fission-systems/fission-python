@@ -1,6 +1,7 @@
 //! Decompilation and decompilation result objects.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use pyo3::prelude::*;
 use rayon::prelude::*;
@@ -401,7 +402,7 @@ fn decompile_stack_size() -> usize {
         * 1024
 }
 
-fn decompile_worker_count() -> usize {
+pub(crate) fn decompile_worker_count() -> usize {
     std::env::var("FISSION_RUST_DECOMP_WORKERS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
@@ -436,7 +437,6 @@ fn decompile_pool() -> SdkResult<&'static ThreadPool> {
 #[allow(clippy::too_many_arguments)]
 fn decompile_target(
     inner: &BinaryInner,
-    limit: usize,
     binary: &LoadedBinary,
     facts: &FactStore,
     options: &AnalysisOptions,
@@ -445,9 +445,80 @@ fn decompile_target(
     size: u64,
 ) -> SdkResult<DecompilationData> {
     decompile_pool()?.install(|| {
-        let _permit = inner.acquire_decompile_permit(limit);
+        let _permit = inner.acquire_decompile_permit();
         decompile_target_inner(binary, facts, options, target_address, function_name, size)
     })
+}
+
+struct TestBlockState {
+    blocking: bool,
+    released: bool,
+    entered: usize,
+}
+
+static TEST_BLOCK: Mutex<TestBlockState> = Mutex::new(TestBlockState {
+    blocking: false,
+    released: true,
+    entered: 0,
+});
+static TEST_BLOCK_WAKE: Condvar = Condvar::new();
+
+fn lock_test_block() -> std::sync::MutexGuard<'static, TestBlockState> {
+    TEST_BLOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn test_block_enter() {
+    let mut state = lock_test_block();
+    if !state.blocking {
+        return;
+    }
+    state.entered += 1;
+    TEST_BLOCK_WAKE.notify_all();
+    while state.blocking && !state.released {
+        state = TEST_BLOCK_WAKE
+            .wait(state)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+}
+
+/// Internal test hook: block decompilation jobs after they hold a session
+/// permit. Not part of the public Python API.
+pub(crate) fn test_arm_block() {
+    let mut state = lock_test_block();
+    state.blocking = true;
+    state.released = false;
+    state.entered = 0;
+    TEST_BLOCK_WAKE.notify_all();
+}
+
+/// Internal test hook: release blocked decompilation jobs.
+pub(crate) fn test_release_block() {
+    let mut state = lock_test_block();
+    state.blocking = false;
+    state.released = true;
+    TEST_BLOCK_WAKE.notify_all();
+}
+
+/// Internal test hook: wait until at least `count` decompilation jobs reached
+/// the test block or the timeout expires.
+pub(crate) fn test_wait_for_entry(count: usize, timeout_ms: u64) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let mut state = lock_test_block();
+    loop {
+        if state.entered >= count {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        let (next, _) = TEST_BLOCK_WAKE
+            .wait_timeout(state, deadline.saturating_duration_since(now))
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state = next;
+    }
 }
 
 fn decompile_target_inner(
@@ -458,6 +529,7 @@ fn decompile_target_inner(
     function_name: &str,
     size: u64,
 ) -> SdkResult<DecompilationData> {
+    test_block_enter();
     let output_language = options.parsed_language()?;
     if !output_language_available(output_language) {
         return Err(SdkError::Decompilation(format!(
@@ -595,7 +667,7 @@ pub(crate) fn decompile_one(
     let snapshot = inner.snapshot()?;
     snapshot.options.validate()?;
     let (target_address, name, size) = resolve_target(&snapshot.binary, address)?;
-    if let Some(cached) = inner.cached_decompilation(target_address) {
+    if let Some(cached) = inner.cached_decompilation(target_address, snapshot.generation) {
         return Ok(cached);
     }
     let facts = inner.facts(
@@ -604,13 +676,8 @@ pub(crate) fn decompile_one(
         snapshot.generation,
         &snapshot.options,
     );
-    let limit = snapshot
-        .options
-        .max_parallel_decompilations
-        .unwrap_or_else(|| decompile_pool().map_or(1, |pool| pool.current_num_threads()));
     let data = Arc::new(decompile_target(
         inner,
-        limit,
         &snapshot.binary,
         facts.as_ref(),
         &snapshot.options,
@@ -645,7 +712,7 @@ fn decompile_many_with_snapshot(
         .iter()
         .map(|&address| {
             let resolved = resolve_target(&snapshot.binary, address)?;
-            if let Some(cached) = inner.cached_decompilation(resolved.0) {
+            if let Some(cached) = inner.cached_decompilation(resolved.0, snapshot.generation) {
                 Ok(Job::Cached(cached))
             } else {
                 Ok(Job::Pending(resolved.0, resolved.1, resolved.2))
@@ -673,18 +740,12 @@ fn decompile_many_with_snapshot(
     };
 
     let computed = if let Some(facts) = &facts {
-        let pool = decompile_pool()?;
-        let limit = snapshot
-            .options
-            .max_parallel_decompilations
-            .unwrap_or_else(|| pool.current_num_threads())
-            .clamp(1, pool.current_num_threads());
         if use_parallel && pending.len() > 1 {
-            pool.install(|| {
+            decompile_pool()?.install(|| {
                 pending
                     .par_iter()
                     .map(|(address, name, size)| {
-                        let _permit = inner.acquire_decompile_permit(limit);
+                        let _permit = inner.acquire_decompile_permit();
                         decompile_target_inner(
                             &snapshot.binary,
                             facts.as_ref(),
@@ -702,7 +763,6 @@ fn decompile_many_with_snapshot(
                 .map(|(address, name, size)| {
                     decompile_target(
                         inner,
-                        limit,
                         &snapshot.binary,
                         facts.as_ref(),
                         &snapshot.options,

@@ -17,9 +17,12 @@ from typing import Any
 import fission
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-STUB_PATH = ROOT / "python" / "fission" / "_native.pyi"
-FACADE_PATH = ROOT / "python" / "fission" / "__init__.py"
+PACKAGE_DIR = pathlib.Path(fission.__file__).resolve().parent
+STUB_PATH = PACKAGE_DIR / "_native.pyi"
+FACADE_PATH = PACKAGE_DIR / "__init__.py"
 MANIFEST_PATH = ROOT / "tests" / "api_manifest.json"
+_NO_DEFAULT = object()
+_PYO3_DEFERRED = object()
 
 
 def _normalized_segment(source: str, node: ast.AST) -> str:
@@ -89,35 +92,91 @@ def build_manifest() -> dict[str, Any]:
     return _current_api()
 
 
-def _ast_params(node: ast.FunctionDef, *, drop_self: bool) -> list[tuple[str, bool]]:
+def _literal_default(node: ast.expr) -> Any:
+    try:
+        return ast.literal_eval(node)
+    except (ValueError, SyntaxError):
+        return ast.unparse(node)
+
+
+def _ast_params(node: ast.FunctionDef, *, drop_self: bool) -> list[tuple[str, str, Any]]:
     args = node.args
-    names = [arg.arg for arg in args.posonlyargs + args.args]
-    defaults = [False] * (len(names) - len(args.defaults)) + [True] * len(args.defaults)
-    params = list(zip(names, defaults))
+    params: list[tuple[str, str, Any]] = []
+    positional = list(args.posonlyargs) + list(args.args)
+    defaults: list[ast.expr | None] = [None] * (len(positional) - len(args.defaults)) + list(
+        args.defaults
+    )
+    for index, (arg, default) in enumerate(zip(positional, defaults)):
+        kind = "posonly" if index < len(args.posonlyargs) else "pos_or_kw"
+        value = _NO_DEFAULT if default is None else _literal_default(default)
+        params.append((arg.arg, kind, value))
     if drop_self and params and params[0][0] == "self":
         params = params[1:]
     if args.vararg is not None:
-        params.append((f"*{args.vararg.arg}", False))
+        params.append((args.vararg.arg, "vararg", _NO_DEFAULT))
     for arg, default in zip(args.kwonlyargs, args.kw_defaults):
-        params.append((arg.arg, default is not None))
+        value = _NO_DEFAULT if default is None else _literal_default(default)
+        params.append((arg.arg, "kwonly", value))
     if args.kwarg is not None:
-        params.append((f"**{args.kwarg.arg}", False))
+        params.append((args.kwarg.arg, "kwarg", _NO_DEFAULT))
     return params
 
 
-def _runtime_params(obj: Any, *, drop_self: bool) -> list[tuple[str, bool]]:
+def _runtime_params(obj: Any, *, drop_self: bool) -> list[tuple[str, str, Any]]:
     signature = inspect.signature(obj)
-    params: list[tuple[str, bool]] = []
+    kinds = {
+        inspect.Parameter.POSITIONAL_ONLY: "posonly",
+        inspect.Parameter.POSITIONAL_OR_KEYWORD: "pos_or_kw",
+        inspect.Parameter.VAR_POSITIONAL: "vararg",
+        inspect.Parameter.KEYWORD_ONLY: "kwonly",
+        inspect.Parameter.VAR_KEYWORD: "kwarg",
+    }
+    params: list[tuple[str, str, Any]] = []
     for parameter in signature.parameters.values():
-        if parameter.kind is inspect.Parameter.VAR_POSITIONAL:
-            params.append((f"*{parameter.name}", False))
-        elif parameter.kind is inspect.Parameter.VAR_KEYWORD:
-            params.append((f"**{parameter.name}", False))
+        if parameter.default is inspect.Parameter.empty:
+            value: Any = _NO_DEFAULT
+        elif parameter.default is Ellipsis:
+            # PyO3 uses `...` in `__text_signature__` for some non-literal
+            # defaults; the concrete default is verified by behavior tests.
+            value = _PYO3_DEFERRED
         else:
-            params.append((parameter.name, parameter.default is not inspect.Parameter.empty))
+            value = parameter.default
+        params.append((parameter.name, kinds[parameter.kind], value))
     if drop_self and params and params[0][0] == "self":
         params = params[1:]
     return params
+
+
+_DEFERRED_DEFAULTS = {
+    ("AnalysisOptions", "__init__", "output_language"): "c",
+    ("AnalysisOptions", "__init__", "max_cache_entries"): 256,
+    ("AnalysisOptions", "__init__", "max_cache_bytes"): 67_108_864,
+    ("Binary", "from_bytes", "name"): "memory.bin",
+}
+
+
+def _compare_signature(
+    label: str,
+    runtime_params: list[tuple[str, str, Any]],
+    stub_params: list[tuple[str, str, Any]],
+    *,
+    owner: str | None = None,
+    method: str | None = None,
+) -> None:
+    assert [(name, kind) for name, kind, _ in runtime_params] == [
+        (name, kind) for name, kind, _ in stub_params
+    ], f"{label}: parameter names/kinds mismatch"
+    for (name, _kind, runtime_default), (_stub_name, _stub_kind, stub_default) in zip(
+        runtime_params, stub_params
+    ):
+        if runtime_default is _PYO3_DEFERRED:
+            key = (owner, method, name)
+            assert key in _DEFERRED_DEFAULTS, f"{label}.{name}: unexpected deferred default"
+            assert stub_default == _DEFERRED_DEFAULTS[key]
+        else:
+            assert runtime_default == stub_default, (
+                f"{label}.{name}: default {runtime_default!r} != {stub_default!r}"
+            )
 
 
 def test_public_api_matches_checked_in_manifest() -> None:
@@ -132,9 +191,11 @@ def test_runtime_native_signatures_match_stub() -> None:
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and not node.name.startswith("_"):
             runtime = getattr(_native, node.name)
-            assert _runtime_params(runtime, drop_self=False) == _ast_params(
-                node, drop_self=False
-            ), node.name
+            _compare_signature(
+                node.name,
+                _runtime_params(runtime, drop_self=False),
+                _ast_params(node, drop_self=False),
+            )
         elif isinstance(node, ast.ClassDef):
             runtime_class = getattr(_native, node.name)
             for item in node.body:
@@ -167,8 +228,12 @@ def test_runtime_native_signatures_match_stub() -> None:
                     if item.name == "__init__":
                         continue
                     raise
-                assert runtime_params == _ast_params(item, drop_self=drop_self), (
-                    f"{node.name}.{item.name}"
+                _compare_signature(
+                    f"{node.name}.{item.name}",
+                    runtime_params,
+                    _ast_params(item, drop_self=drop_self),
+                    owner=node.name,
+                    method=item.name,
                 )
 
 
@@ -178,9 +243,32 @@ def test_runtime_facade_signatures_match_init() -> None:
         if not isinstance(node, ast.FunctionDef):
             continue
         runtime = getattr(fission, node.name)
-        assert _runtime_params(runtime, drop_self=False) == _ast_params(node, drop_self=False), (
-            node.name
+        _compare_signature(
+            node.name,
+            _runtime_params(runtime, drop_self=False),
+            _ast_params(node, drop_self=False),
         )
+
+
+def test_native_default_values_match_stub_behavior(sample_binary: pathlib.Path) -> None:
+    options = fission.AnalysisOptions()
+    assert options.output_language == "c"
+    assert options.max_cache_entries == 256
+    assert options.max_cache_bytes == 64 * 1024 * 1024
+    assert options.include_nonuser_functions is False
+    assert options.decompile_timeout_ms is None
+    assert options.prehir is False
+    assert options.disassembly_count == 16
+    assert options.parallel_decompilation is True
+    assert options.cache_ir is True
+    assert options.cache_facts is True
+    assert options.cache_decompilation is True
+    assert options.max_parallel_decompilations is None
+
+    load_options = fission.LoadOptions()
+    assert load_options.no_unpack is False
+    default_named = fission.Binary.from_bytes(sample_binary.read_bytes())
+    assert default_named.info().path == "memory.bin"
 
 
 def test_fission_module_is_usable_from_outside_repo(tmp_path: pathlib.Path) -> None:

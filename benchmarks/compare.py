@@ -33,6 +33,26 @@ def main() -> int:
         f"engine:   {baseline.get('engine_version')} {baseline.get('engine_commit')} -> "
         f"{current.get('engine_version')} {current.get('engine_commit')}"
     )
+    base_env = baseline.get("environment") or {}
+    current_env = current.get("environment") or {}
+    if base_env or current_env:
+        print(
+            "env baseline: "
+            f"{base_env.get('os')} | {base_env.get('cpu_model')} | "
+            f"{base_env.get('cpu_count')} cpus | Python {base_env.get('python_version')}"
+        )
+        print(
+            "env current:  "
+            f"{current_env.get('os')} | {current_env.get('cpu_model')} | "
+            f"{current_env.get('cpu_count')} cpus | Python {current_env.get('python_version')}"
+        )
+        changed = [
+            key
+            for key in ("os", "machine", "cpu_model", "cpu_count", "python_version")
+            if base_env.get(key) != current_env.get(key)
+        ]
+        if changed:
+            print(f"warning: environment differs in {', '.join(changed)}")
     regressions: list[str] = []
     base_rows = _rows(baseline)
     for name, row in _rows(current).items():

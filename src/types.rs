@@ -796,6 +796,9 @@ pub struct CacheInfo {
     /// Python calls on the same session).
     #[pyo3(get)]
     pub active_decompilations: usize,
+    /// Highest simultaneous active decompilation count observed in this session.
+    #[pyo3(get)]
+    pub peak_active_decompilations: usize,
 }
 
 #[pymethods]
@@ -811,14 +814,15 @@ impl CacheInfo {
 
     fn __repr__(&self) -> String {
         format!(
-            "CacheInfo(ir_entries={}, decompilation_entries={}, estimated_bytes={}, closed={}, binary_released={}, option_generation={}, active_decompilations={})",
+            "CacheInfo(ir_entries={}, decompilation_entries={}, estimated_bytes={}, closed={}, binary_released={}, option_generation={}, active_decompilations={}, peak_active_decompilations={})",
             self.ir_entries,
             self.decompilation_entries,
             self.estimated_bytes,
             self.closed,
             self.binary_released,
             self.option_generation,
-            self.active_decompilations
+            self.active_decompilations,
+            self.peak_active_decompilations
         )
     }
 }

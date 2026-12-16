@@ -8,7 +8,8 @@ import pathlib
 import fission
 from fission import _native
 
-STUB_PATH = pathlib.Path(__file__).resolve().parents[1] / "python" / "fission" / "_native.pyi"
+PACKAGE_DIR = pathlib.Path(fission.__file__).resolve().parent
+STUB_PATH = PACKAGE_DIR / "_native.pyi"
 
 
 def _stub_contract() -> tuple[dict[str, set[str]], set[str], set[str]]:
@@ -41,9 +42,12 @@ def _stub_contract() -> tuple[dict[str, set[str]], set[str], set[str]]:
     return classes, functions, values
 
 
-def test_py_typed_marker_exists() -> None:
-    marker = STUB_PATH.parent / "py.typed"
-    assert marker.is_file()
+def test_installed_package_contains_stub_and_py_typed() -> None:
+    assert STUB_PATH.is_file()
+    assert (PACKAGE_DIR / "py.typed").is_file()
+    # The tested stub must be the file inside the imported (installed) package.
+    assert STUB_PATH.parent == PACKAGE_DIR
+    assert (PACKAGE_DIR / "exceptions.py").is_file()
 
 
 def test_stub_classes_and_functions_exist_in_native_module() -> None:

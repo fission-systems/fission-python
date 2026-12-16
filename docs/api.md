@@ -102,12 +102,14 @@ function like the CLI. Unmapped addresses raise `InvalidAddressError`.
 `ir_bytes`, `ir_hits`, `ir_misses`, `decompilation_entries`,
 `decompilation_bytes`, `decompilation_hits`, `decompilation_misses`,
 `estimated_bytes`, `max_entries`, `max_bytes`, `option_generation`,
-`active_decompilations`. Provides `to_dict()` and `to_json(indent=None)`.
+`active_decompilations`, `peak_active_decompilations`. Provides `to_dict()`
+and `to_json(indent=None)`.
 
 `option_generation` increments atomically with every `set_options`,
 `clear_cache`, and `close`. `active_decompilations` is the number of
 decompilation jobs currently executing on the session (including concurrent
-Python calls).
+Python calls); `peak_active_decompilations` is the highest simultaneous count
+observed in the session.
 
 ## `AnalysisOptions`
 
@@ -138,6 +140,12 @@ AnalysisOptions(
   not limit `ir()`, `cfg()`, or disassembly calls. `None` uses the dedicated
   worker pool size (available CPU parallelism or
   `FISSION_RUST_DECOMP_WORKERS`).
+  - Limit-change policy: `set_options()` updates the gate limit together with
+    the config generation. New permit acquisitions use the new limit
+    immediately; permits already held are allowed to finish (so lowering the
+    limit can leave `active_decompilations` above it briefly until in-flight
+    jobs complete). A job carrying an older snapshot never changes the gate
+    limit.
 
 - `timeout_ms` aliases `decompile_timeout_ms` and `language` aliases
   `output_language`, both in the constructor and as properties.
@@ -153,7 +161,9 @@ AnalysisOptions(
   record, so an operation can never observe new options with an old generation
   or old options with a new generation. Its result reflects exactly that
   snapshot; if options change while it runs, its result is returned but not
-  cached.
+  cached. Cache lookups for function inventory, facts, IR, and decompilation
+  are keyed by the captured generation as well as the address/selector, so an
+  older snapshot cannot read an entry produced for a newer generation.
 
 ## Result models
 
