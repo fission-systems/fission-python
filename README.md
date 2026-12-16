@@ -243,7 +243,7 @@ FissionError
 | `Binary.ir(address)` | `FunctionIR` (p-code basic blocks/operations) |
 | `Binary.cfg(address, model=None)` | `ControlFlowGraph` (`structuring`/`builder`) |
 | `Binary.decompile(address=None, name=None, cancellation_token=None)` | `Decompilation` |
-| `Binary.decompile_many(addresses, cancellation_token=None)` | Decompile a list of addresses/names |
+| `Binary.decompile_many(addresses, parallel=None, cancellation_token=None)` | Decompile a list of addresses/names |
 | `Binary.decompile_all(limit=None, parallel=None, cancellation_token=None)` | Decompile all discovered functions |
 | `CancellationToken` | Thread-safe cooperative cancellation token |
 | `AnalysisOptions` | Runtime analysis options |
