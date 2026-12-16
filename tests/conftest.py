@@ -20,6 +20,17 @@ TARGET_ADDRESSES = {
 }
 
 
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    from fission import _native
+
+    if hasattr(_native, "_test_arm_decompilation_block"):
+        return
+    skip = pytest.mark.skip(reason="requires a test build with the Cargo `test-hooks` feature")
+    for item in items:
+        if "requires_test_hooks" in item.keywords:
+            item.add_marker(skip)
+
+
 @pytest.fixture(scope="session")
 def sample_binary() -> pathlib.Path:
     return FIXTURES["elf"]

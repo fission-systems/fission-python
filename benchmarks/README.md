@@ -35,8 +35,11 @@ startup cost without per-task thread creation.
 The payload also records an `environment` object (OS/platform, machine, CPU
 model, CPU count, Python version/implementation, CI/GitHub run metadata) in
 addition to binary hash and engine version/commit. `compare.py` prints both
-environments and warns when CPU/OS/Python differ, since cross-environment
-latency deltas are not directly comparable.
+environments and reports per-benchmark deltas for reference, but skips the
+regression gate when CPU/OS/Python differ or environment metadata is missing,
+since cross-environment latency deltas are not directly comparable. Pass
+`--allow-environment-mismatch` to enforce the threshold across environments
+explicitly.
 
 Run with `maturin develop --release` so Python uses an optimized native build.
 CLI comparison uses `--cli`, `FISSION_CLI`, or `fission_cli` on `PATH`; it is
@@ -53,8 +56,11 @@ python benchmarks/compare.py before.json after.json --threshold 0.25
 ```
 
 `compare.py` prints per-benchmark median latency deltas and thread-throughput
-deltas, exits non-zero when a regression exceeds the threshold (unless
-`--no-fail` is passed), and includes engine version/commit in its header.
+deltas, exits non-zero when a comparable run has a regression over the
+threshold (unless `--no-fail` is passed), and includes engine version/commit in
+its header. A run whose environment differs or lacks environment metadata is
+reported without failing the gate unless `--allow-environment-mismatch` is
+passed.
 `.github/workflows/benchmark.yml` runs weekly/manually, restores the previous
 history from the Actions cache, compares against it, and uploads JSON/text
 artifacts; the first scheduled run establishes the baseline.
