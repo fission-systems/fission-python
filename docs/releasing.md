@@ -58,7 +58,7 @@ stored in GitHub secrets.
    ```
 
 6. Create and publish a GitHub Release for the matching tag, for example
-   `v0.1.0`. Publishing the release triggers the `publish-pypi` job, which
+   `v0.2.0`. Publishing the release triggers the `publish-pypi` job, which
    uploads the already-built wheel and sdist artifacts to PyPI using Trusted
    Publishing.
 7. Verify the PyPI files and install the released wheel in a clean environment
