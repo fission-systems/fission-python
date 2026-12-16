@@ -158,9 +158,18 @@ def test_runtime_native_signatures_match_stub() -> None:
                         for decorator in item.decorator_list
                     )
                     drop_self = not is_static
-                assert _runtime_params(runtime_obj, drop_self=drop_self) == _ast_params(
-                    item, drop_self=drop_self
-                ), f"{node.name}.{item.name}"
+                try:
+                    runtime_params = _runtime_params(runtime_obj, drop_self=drop_self)
+                except ValueError:
+                    # Python 3.9's inspect cannot derive a signature for a
+                    # PyO3 class constructor; the stub signature is still
+                    # checked through its manifest entry.
+                    if item.name == "__init__":
+                        continue
+                    raise
+                assert runtime_params == _ast_params(item, drop_self=drop_self), (
+                    f"{node.name}.{item.name}"
+                )
 
 
 def test_runtime_facade_signatures_match_init() -> None:
