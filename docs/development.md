@@ -80,13 +80,15 @@ mypy python/fission
 pytest -q tests/test_native_api.py tests/test_public_api.py
 ```
 
-`tests/test_native_api.py` parses `python/fission/_native.pyi` and compares it
-with the runtime extension module and its classes. `tests/test_public_api.py`
-compares public exports, class members, full stub signature text (arguments,
-defaults, annotations, return types) and facade signatures against
-`tests/api_manifest.json`, and checks runtime parameter names/default presence
-against the stub and facade definitions. An intentional API change updates the
-stub/facade and refreshes the manifest with:
+`tests/test_native_api.py` locates `_native.pyi` and `py.typed` inside the
+imported/installed `fission` package and compares the stub with the runtime
+extension module and its classes. `tests/test_public_api.py` compares public
+exports, class members, full stub signature text (arguments, defaults,
+annotations, return types) and facade signatures against
+`tests/api_manifest.json`, and checks runtime parameter kinds, names, and
+default values/presence against the stub and facade definitions (with explicit
+behavior tests for PyO3 deferred string/int defaults). An intentional API
+change updates the stub/facade and refreshes the manifest with:
 
 ```bash
 python tests/refresh_api_manifest.py

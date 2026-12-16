@@ -62,8 +62,11 @@ The session splits immutable data from mutable state:
   cache lock and then the config write lock (fixed lock order), update the
   generation/options together, and clear caches. Cache insertion holds the
   cache lock while checking the captured generation, so an in-flight result
-  computed with old options cannot populate the new cache. Every operation
-  reflects the single `(generation, options)` snapshot it captured.
+  computed with old options cannot populate the new cache. Cache lookup is also
+  generation-scoped: IR/decompilation maps are keyed by `(generation, address)`
+  and function/facts cache entries require an exact generation match, so an old
+  snapshot cannot read a newer generation's entry after a clear. Every
+  operation reflects the single `(generation, options)` snapshot it captured.
 - `close()` sets an atomic closed flag, clears caches and cached metadata,
   bumps the generation, and drops the session's `LoadedBinary` reference.
   In-flight operations keep their temporary cheap binary clone and finish
@@ -82,10 +85,15 @@ jobs via a session-wide condvar permit gate for memory- or CPU-constrained
 workloads. The gate is shared by single `decompile()` calls from concurrent
 Python threads and by batch decompilation; `ir()`, `cfg()` and disassembly are
 not limited by this option. Permits are acquired inside pool workers to avoid
-pool-saturation deadlocks. `CacheInfo.active_decompilations` reports currently
-executing jobs, and `CacheInfo.option_generation` reports the config generation.
-The pool is built without holding the GIL; worker panics are caught by the
-run/join boundary or the PyO3 guard and mapped to `InternalError`.
+pool-saturation deadlocks. `set_options` updates the gate limit together with
+the config generation; new permit acquisitions immediately use the new limit,
+already-held permits finish (lowering the limit may briefly leave active jobs
+above it), and older snapshots cannot change the gate limit.
+`CacheInfo.active_decompilations` and `peak_active_decompilations` report
+current and peak executing jobs, and `CacheInfo.option_generation` reports the
+config generation. The pool is built without holding the GIL; worker panics are
+caught by the run/join boundary or the PyO3 guard and mapped to
+`InternalError`.
 
 ### Caches and limits
 

@@ -32,6 +32,12 @@ uncached decompile also includes lazy creation of the reusable decompiler
 worker pool, so a high first value that drops to the median demonstrates pool
 startup cost without per-task thread creation.
 
+The payload also records an `environment` object (OS/platform, machine, CPU
+model, CPU count, Python version/implementation, CI/GitHub run metadata) in
+addition to binary hash and engine version/commit. `compare.py` prints both
+environments and warns when CPU/OS/Python differ, since cross-environment
+latency deltas are not directly comparable.
+
 Run with `maturin develop --release` so Python uses an optimized native build.
 CLI comparison uses `--cli`, `FISSION_CLI`, or `fission_cli` on `PATH`; it is
 reported as skipped if no CLI binary is available. Results depend on binary

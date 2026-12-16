@@ -159,6 +159,7 @@
       "max_bytes",
       "max_entries",
       "option_generation",
+      "peak_active_decompilations",
       "to_dict",
       "to_json"
     ],
@@ -534,6 +535,7 @@
         "attr:max_bytes": "max_bytes: int | None",
         "attr:max_entries": "max_entries: int | None",
         "attr:option_generation": "option_generation: int",
+        "attr:peak_active_decompilations": "peak_active_decompilations: int",
         "to_dict": "def to_dict(self) -> dict[str, Any]: ...",
         "to_json": "def to_json(self, indent: int | None = None) -> str: ..."
       },

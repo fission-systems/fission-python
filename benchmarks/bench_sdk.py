@@ -16,6 +16,7 @@ import concurrent.futures
 import json
 import os
 import pathlib
+import platform
 import shutil
 import statistics
 import subprocess
@@ -126,6 +127,46 @@ def measure_thread_scaling(
             }
         )
     return rows
+
+
+def cpu_model() -> str:
+    if sys.platform.startswith("linux"):
+        try:
+            for line in pathlib.Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
+                if line.lower().startswith("model name"):
+                    return line.split(":", 1)[1].strip()
+        except OSError:
+            pass
+    if sys.platform == "darwin":
+        try:
+            completed = subprocess.run(
+                ["sysctl", "-n", "machdep.cpu.brand_string"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            if completed.stdout.strip():
+                return completed.stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    return platform.processor() or platform.machine()
+
+
+def environment_info() -> dict[str, Any]:
+    return {
+        "os": platform.platform(),
+        "machine": platform.machine(),
+        "processor": platform.processor(),
+        "cpu_model": cpu_model(),
+        "cpu_count": os.cpu_count(),
+        "python_version": platform.python_version(),
+        "python_implementation": platform.python_implementation(),
+        "ci": os.environ.get("CI", "false"),
+        "github_sha": os.environ.get("GITHUB_SHA"),
+        "github_run_id": os.environ.get("GITHUB_RUN_ID"),
+        "runner_os": os.environ.get("RUNNER_OS"),
+        "runner_arch": os.environ.get("RUNNER_ARCH"),
+    }
 
 
 def find_cli(explicit: str | None) -> str | None:
@@ -324,6 +365,7 @@ def main() -> int:
         "arch": loaded.info().arch,
         "engine_version": loaded.info().engine_version,
         "engine_commit": loaded.info().engine_commit,
+        "environment": environment_info(),
         "rows": rows,
         "thread_scaling": scaling,
         "cli_vs_sdk": cli_rows,

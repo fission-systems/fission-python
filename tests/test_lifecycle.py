@@ -99,6 +99,8 @@ def test_load_options_are_separate_from_runtime_options(sample_binary: pathlib.P
 
 
 def test_close_during_inflight_analysis(sample_binary: pathlib.Path) -> None:
+    from fission import _native
+
     options = fission.AnalysisOptions(
         cache_facts=False,
         cache_decompilation=False,
@@ -113,21 +115,19 @@ def test_close_during_inflight_analysis(sample_binary: pathlib.Path) -> None:
         started.set()
         return binary.decompile_many(addresses, parallel=False)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(analyze)
-        assert started.wait(timeout=5)
-        deadline = time.monotonic() + 10
-        observed_active = False
-        while time.monotonic() < deadline:
-            if binary.cache_info().active_decompilations > 0:
-                observed_active = True
-                break
-            if future.done():
-                break
-            time.sleep(0.0005)
-        assert observed_active, "expected to observe an in-flight decompilation"
-        binary.close()
-        results = future.result(timeout=60)
+    _native._test_arm_decompilation_block()
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(analyze)
+            assert started.wait(timeout=5)
+            assert _native._test_wait_for_decompilation_entry(1, 10_000)
+            assert binary.cache_info().active_decompilations == 1
+            binary.close()
+            assert binary.cache_info().binary_released is True
+            _native._test_release_decompilation_block()
+            results = future.result(timeout=60)
+    finally:
+        _native._test_release_decompilation_block()
 
     assert [result.address for result in results] == addresses
     assert all(result.code for result in results)
@@ -139,6 +139,8 @@ def test_close_during_inflight_analysis(sample_binary: pathlib.Path) -> None:
 
 
 def test_max_parallel_decompilations_is_session_wide(sample_binary: pathlib.Path) -> None:
+    from fission import _native
+
     options = fission.AnalysisOptions(
         max_parallel_decompilations=1,
         cache_facts=False,
@@ -153,18 +155,52 @@ def test_max_parallel_decompilations_is_session_wide(sample_binary: pathlib.Path
     with pytest.raises(InvalidOptionError):
         fission.AnalysisOptions(max_parallel_decompilations=0).validate_py()
 
-    # The limit also applies across concurrent individual Python calls on the
-    # same session, not only within a single parallel batch call.
-    active_max = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        futures = [pool.submit(binary.decompile, address) for address in addresses]
-        while not all(future.done() for future in futures):
-            active_max = max(active_max, binary.cache_info().active_decompilations)
-            assert binary.cache_info().active_decompilations <= 1
-            time.sleep(0.0005)
-        results = [future.result() for future in futures]
-    assert active_max == 1
+    # Deterministic check: hold one job after it holds its permit, start other
+    # jobs, verify none run concurrently, then release.
+    _native._test_arm_decompilation_block()
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(binary.decompile, address) for address in addresses]
+            assert _native._test_wait_for_decompilation_entry(1, 10_000)
+            assert binary.cache_info().active_decompilations == 1
+            _native._test_release_decompilation_block()
+            results = [future.result(timeout=60) for future in futures]
+    finally:
+        _native._test_release_decompilation_block()
+    assert binary.cache_info().peak_active_decompilations == 1
     assert all(result.code for result in results)
+
+
+def test_option_change_during_inflight_batch_applies_new_limit_to_new_permits(
+    sample_binary: pathlib.Path,
+) -> None:
+    from fission import _native
+
+    options = fission.AnalysisOptions(
+        max_parallel_decompilations=4,
+        cache_facts=False,
+        cache_decompilation=False,
+    )
+    binary = fission.load(sample_binary, options=options)
+    addresses = [function.address for function in binary.functions()[:3]]
+    _native._test_arm_decompilation_block()
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            first = pool.submit(binary.decompile, addresses[0])
+            assert _native._test_wait_for_decompilation_entry(1, 10_000)
+            # Change the limit while the first job holds a permit.
+            updated = binary.options
+            updated.max_parallel_decompilations = 1
+            binary.set_options(updated)
+            others = [pool.submit(binary.decompile, address) for address in addresses[1:]]
+            _native._test_release_decompilation_block()
+            results = [first.result(timeout=60), *(future.result(timeout=60) for future in others)]
+    finally:
+        _native._test_release_decompilation_block()
+    assert all(result.code for result in results)
+    # New acquisitions after set_options could not exceed the new limit while
+    # the earlier permit completed.
+    assert binary.cache_info().peak_active_decompilations == 1
 
 
 def test_option_generation_tracks_config_changes(sample_binary: pathlib.Path) -> None:

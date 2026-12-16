@@ -418,7 +418,7 @@ pub(crate) fn load_pcode(
     })?;
     let function_address = function.address;
     let name = function.display_name().into_owned();
-    if let Some(cached) = inner.cached_ir(function_address) {
+    if let Some(cached) = inner.cached_ir(function_address, snapshot.generation) {
         return Ok((function_address, name, cached));
     }
     let pcode =

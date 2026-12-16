@@ -46,8 +46,10 @@ struct CacheEntry<T> {
 }
 
 struct BoundedCache<T> {
-    entries: HashMap<u64, CacheEntry<T>>,
-    order: VecDeque<u64>,
+    /// Keyed by `(config_generation, address)` so a snapshot can only read
+    /// entries produced under its own runtime-option generation.
+    entries: HashMap<(u64, u64), CacheEntry<T>>,
+    order: VecDeque<(u64, u64)>,
     bytes: usize,
     hits: u64,
     misses: u64,
@@ -66,7 +68,8 @@ impl<T> Default for BoundedCache<T> {
 }
 
 impl<T> BoundedCache<T> {
-    fn get(&mut self, key: u64) -> Option<Arc<T>> {
+    fn get(&mut self, address: u64, generation: u64) -> Option<Arc<T>> {
+        let key = (generation, address);
         if let Some(entry) = self.entries.get(&key) {
             self.hits += 1;
             Some(Arc::clone(&entry.value))
@@ -78,7 +81,8 @@ impl<T> BoundedCache<T> {
 
     fn insert(
         &mut self,
-        key: u64,
+        address: u64,
+        generation: u64,
         value: Arc<T>,
         bytes: usize,
         max_entries: Option<usize>,
@@ -87,6 +91,7 @@ impl<T> BoundedCache<T> {
         if max_entries == Some(0) || max_bytes == Some(0) {
             return;
         }
+        let key = (generation, address);
         if let Some(previous) = self.entries.remove(&key) {
             self.bytes = self.bytes.saturating_sub(previous.bytes);
             self.order.retain(|existing| *existing != key);
@@ -122,14 +127,21 @@ impl<T> BoundedCache<T> {
 }
 
 struct FunctionsCache {
+    generation: u64,
     include_nonuser: bool,
     functions: Arc<Vec<Function>>,
+}
+
+struct FactsCache {
+    generation: u64,
+    scan_signatures: bool,
+    facts: Arc<FactStore>,
 }
 
 #[derive(Default)]
 struct Caches {
     functions: Option<FunctionsCache>,
-    facts: Option<(bool, Arc<FactStore>)>,
+    facts: Option<FactsCache>,
     ir: BoundedCache<PcodeFunction>,
     decomp: BoundedCache<DecompilationData>,
 }
@@ -144,6 +156,28 @@ impl Caches {
 
     fn total_bytes(&self) -> usize {
         self.ir.bytes.saturating_add(self.decomp.bytes)
+    }
+
+    fn cached_functions(
+        &self,
+        generation: u64,
+        include_nonuser: bool,
+    ) -> Option<Arc<Vec<Function>>> {
+        self.functions
+            .as_ref()
+            .filter(|cache| {
+                cache.generation == generation && cache.include_nonuser == include_nonuser
+            })
+            .map(|cache| Arc::clone(&cache.functions))
+    }
+
+    fn cached_facts(&self, generation: u64, scan_signatures: bool) -> Option<Arc<FactStore>> {
+        self.facts
+            .as_ref()
+            .filter(|cache| {
+                cache.generation == generation && cache.scan_signatures == scan_signatures
+            })
+            .map(|cache| Arc::clone(&cache.facts))
     }
 }
 
@@ -164,31 +198,45 @@ struct ConfigState {
 }
 
 struct GateState {
+    generation: u64,
     limit: usize,
     active: usize,
+    peak_active: usize,
 }
 
 /// Session-wide decompilation concurrency gate. `AnalysisOptions::
 /// max_parallel_decompilations` applies to every decompilation job on the
 /// session (individual calls and parallel batches), not just one batch call.
+///
+/// Policy: `set_options` updates the gate limit together with the config
+/// generation. New permit acquisitions immediately use the new limit; permits
+/// already held are not revoked, so lowering the limit can leave active jobs
+/// above the new limit until they finish. Older snapshots never change the
+/// gate limit.
 struct DecompileGate {
     state: Mutex<GateState>,
     wake: Condvar,
 }
 
 impl DecompileGate {
-    fn new(limit: usize) -> Self {
+    fn new(generation: u64, limit: usize) -> Self {
         Self {
             state: Mutex::new(GateState {
+                generation,
                 limit: limit.max(1),
                 active: 0,
+                peak_active: 0,
             }),
             wake: Condvar::new(),
         }
     }
 
-    fn set_limit(&self, limit: usize) {
+    fn set_limit(&self, generation: u64, limit: usize) {
         let mut state = lock(&self.state);
+        if generation < state.generation {
+            return;
+        }
+        state.generation = generation;
         let limit = limit.max(1);
         if state.limit != limit {
             state.limit = limit;
@@ -205,11 +253,18 @@ impl DecompileGate {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
         state.active += 1;
+        if state.active > state.peak_active {
+            state.peak_active = state.active;
+        }
         DecompilePermit { gate: self }
     }
 
     fn active(&self) -> usize {
         lock(&self.state).active
+    }
+
+    fn peak_active(&self) -> usize {
+        lock(&self.state).peak_active
     }
 }
 
@@ -292,14 +347,18 @@ impl BinaryInner {
         !self.closed.load(Ordering::Acquire) && read_lock(&self.config).generation == generation
     }
 
-    /// Configure and acquire the session-wide decompilation gate.
-    pub(crate) fn acquire_decompile_permit(&self, limit: usize) -> DecompilePermit<'_> {
-        self.decompile_gate.set_limit(limit);
+    /// Acquire the session-wide decompilation gate at the config's current
+    /// limit (updated atomically with options by `replace_options`).
+    pub(crate) fn acquire_decompile_permit(&self) -> DecompilePermit<'_> {
         self.decompile_gate.acquire()
     }
 
     pub(crate) fn active_decompilations(&self) -> usize {
         self.decompile_gate.active()
+    }
+
+    pub(crate) fn peak_decompilations(&self) -> usize {
+        self.decompile_gate.peak_active()
     }
 
     fn info(&self) -> SdkResult<BinaryInfo> {
@@ -312,20 +371,16 @@ impl BinaryInner {
     pub(crate) fn functions(&self) -> SdkResult<Arc<Vec<Function>>> {
         let snapshot = self.snapshot()?;
         let include_nonuser = snapshot.options.include_nonuser_functions;
-        if let Some(cached) = {
-            let caches = lock(&self.caches);
-            caches
-                .functions
-                .as_ref()
-                .filter(|cache| cache.include_nonuser == include_nonuser)
-                .map(|cache| Arc::clone(&cache.functions))
-        } {
+        if let Some(cached) =
+            lock(&self.caches).cached_functions(snapshot.generation, include_nonuser)
+        {
             return Ok(cached);
         }
         let functions = Arc::new(list_functions(&snapshot.binary, include_nonuser));
         let mut caches = lock(&self.caches);
         if self.is_current(snapshot.generation) {
             caches.functions = Some(FunctionsCache {
+                generation: snapshot.generation,
                 include_nonuser,
                 functions: Arc::clone(&functions),
             });
@@ -341,14 +396,7 @@ impl BinaryInner {
         options: &AnalysisOptions,
     ) -> Arc<FactStore> {
         if options.cache_facts
-            && let Some(cached) = {
-                let caches = lock(&self.caches);
-                caches
-                    .facts
-                    .as_ref()
-                    .filter(|(cached_scan, _)| *cached_scan == scan_signatures)
-                    .map(|(_, facts)| Arc::clone(facts))
-            }
+            && let Some(cached) = lock(&self.caches).cached_facts(generation, scan_signatures)
         {
             return cached;
         }
@@ -360,14 +408,18 @@ impl BinaryInner {
         if options.cache_facts {
             let mut caches = lock(&self.caches);
             if self.is_current(generation) {
-                caches.facts = Some((scan_signatures, Arc::clone(&facts)));
+                caches.facts = Some(FactsCache {
+                    generation,
+                    scan_signatures,
+                    facts: Arc::clone(&facts),
+                });
             }
         }
         facts
     }
 
-    pub(crate) fn cached_ir(&self, address: u64) -> Option<Arc<PcodeFunction>> {
-        lock(&self.caches).ir.get(address)
+    pub(crate) fn cached_ir(&self, address: u64, generation: u64) -> Option<Arc<PcodeFunction>> {
+        lock(&self.caches).ir.get(address, generation)
     }
 
     pub(crate) fn store_ir(
@@ -388,13 +440,22 @@ impl BinaryInner {
         let remaining = options
             .max_cache_bytes
             .map(|limit| limit.saturating_sub(caches.decomp.bytes));
-        caches
-            .ir
-            .insert(address, pcode, bytes, options.max_cache_entries, remaining);
+        caches.ir.insert(
+            address,
+            generation,
+            pcode,
+            bytes,
+            options.max_cache_entries,
+            remaining,
+        );
     }
 
-    pub(crate) fn cached_decompilation(&self, address: u64) -> Option<Arc<DecompilationData>> {
-        lock(&self.caches).decomp.get(address)
+    pub(crate) fn cached_decompilation(
+        &self,
+        address: u64,
+        generation: u64,
+    ) -> Option<Arc<DecompilationData>> {
+        lock(&self.caches).decomp.get(address, generation)
     }
 
     pub(crate) fn store_decompilation(
@@ -415,9 +476,14 @@ impl BinaryInner {
         let remaining = options
             .max_cache_bytes
             .map(|limit| limit.saturating_sub(caches.ir.bytes));
-        caches
-            .decomp
-            .insert(address, data, bytes, options.max_cache_entries, remaining);
+        caches.decomp.insert(
+            address,
+            generation,
+            data,
+            bytes,
+            options.max_cache_entries,
+            remaining,
+        );
     }
 
     fn clear_caches(&self) {
@@ -430,10 +496,15 @@ impl BinaryInner {
     }
 
     fn replace_options(&self, options: AnalysisOptions) {
+        let decompile_limit = options
+            .max_parallel_decompilations
+            .unwrap_or_else(crate::decompiler::decompile_worker_count);
         let mut caches = lock(&self.caches);
         let mut config = write_lock(&self.config);
         config.options = options;
         config.generation = config.generation.saturating_add(1);
+        let generation = config.generation;
+        self.decompile_gate.set_limit(generation, decompile_limit);
         caches.clear();
     }
 
@@ -448,6 +519,7 @@ impl BinaryInner {
         let caches = lock(&self.caches);
         let config = read_lock(&self.config);
         let active_decompilations = self.active_decompilations();
+        let peak_active_decompilations = self.peak_decompilations();
         CacheInfo {
             closed: self.closed.load(Ordering::Acquire),
             binary_released: read_lock(&self.binary).is_none(),
@@ -466,6 +538,7 @@ impl BinaryInner {
             max_bytes: config.options.max_cache_bytes,
             option_generation: config.generation,
             active_decompilations,
+            peak_active_decompilations,
         }
     }
 }
@@ -503,6 +576,9 @@ impl Binary {
         load_options: LoadOptions,
     ) -> Self {
         let info = build_binary_info(&binary, &path, input_size, unpacked_from.clone());
+        let decompile_limit = options
+            .max_parallel_decompilations
+            .unwrap_or_else(crate::decompiler::decompile_worker_count);
         Self {
             inner: Arc::new(BinaryInner {
                 binary: RwLock::new(Some(binary)),
@@ -516,7 +592,7 @@ impl Binary {
                     options,
                 }),
                 caches: Mutex::new(Caches::default()),
-                decompile_gate: DecompileGate::new(1),
+                decompile_gate: DecompileGate::new(0, decompile_limit),
             }),
         }
     }
@@ -1386,5 +1462,58 @@ mod tests {
         };
         writer.join().expect("writer thread");
         reader.join().expect("reader thread");
+    }
+
+    #[test]
+    fn cache_lookup_is_isolated_by_generation() {
+        let mut cache: BoundedCache<u64> = BoundedCache::default();
+        cache.insert(0x10, 2, Arc::new(42), 8, None, None);
+        assert!(cache.get(0x10, 1).is_none());
+        assert_eq!(cache.get(0x10, 2).as_deref(), Some(&42));
+
+        let caches = Caches {
+            functions: Some(FunctionsCache {
+                generation: 2,
+                include_nonuser: false,
+                functions: Arc::new(Vec::new()),
+            }),
+            facts: Some(FactsCache {
+                generation: 2,
+                scan_signatures: false,
+                facts: Arc::new(FactStore::default()),
+            }),
+            ..Caches::default()
+        };
+        assert!(caches.cached_functions(1, false).is_none());
+        assert!(caches.cached_functions(2, false).is_some());
+        assert!(caches.cached_functions(2, true).is_none());
+        assert!(caches.cached_facts(1, false).is_none());
+        assert!(caches.cached_facts(2, false).is_some());
+        assert!(caches.cached_facts(2, true).is_none());
+    }
+
+    #[test]
+    fn decompile_gate_ignores_older_generation_limit_changes() {
+        let gate = DecompileGate::new(0, 2);
+        gate.set_limit(2, 1);
+        assert_eq!(lock(&gate.state).limit, 1);
+        // A delayed task carrying an older snapshot cannot raise the limit.
+        gate.set_limit(1, 8);
+        assert_eq!(lock(&gate.state).limit, 1);
+        gate.set_limit(3, 4);
+        assert_eq!(lock(&gate.state).limit, 4);
+    }
+
+    #[test]
+    fn decompile_gate_tracks_active_and_peak() {
+        let gate = DecompileGate::new(0, 2);
+        {
+            let _first = gate.acquire();
+            let _second = gate.acquire();
+            assert_eq!(gate.active(), 2);
+            assert_eq!(gate.peak_active(), 2);
+        }
+        assert_eq!(gate.active(), 0);
+        assert_eq!(gate.peak_active(), 2);
     }
 }
