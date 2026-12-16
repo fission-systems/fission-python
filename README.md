@@ -1,5 +1,10 @@
 # fission-python
 
+[![PyPI](https://img.shields.io/pypi/v/fission-python.svg)](https://pypi.org/project/fission-python/)
+[![CI](https://github.com/fission-systems/fission-python/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/fission-python/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/pypi/pyversions/fission-python.svg)](https://pypi.org/project/fission-python/)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 Official Python bindings and SDK for using Fission's Rust analysis engine from
 Python. Loading, parsing, function discovery, instruction decoding, p-code IR,
 CFG construction and decompilation of ELF, PE and Mach-O binaries all run in
@@ -8,6 +13,37 @@ Rust; Python receives structured objects.
 > This repository is maintained independently from the
 > `fission-systems/Fission` core repository. Python packaging, platform
 > compatibility, distribution and SDK API changes are managed here.
+
+## Installation
+
+Install the published package from PyPI:
+
+```bash
+pip install fission-python
+```
+
+Published wheels are `abi3` for Python 3.9+ on Linux x86-64/AArch64, macOS
+Intel/Apple Silicon, and Windows x64; a source distribution is also available.
+
+### Development install from source
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install maturin pytest
+maturin develop --release
+```
+
+### Build a wheel
+
+```bash
+maturin build --release
+pip install target/wheels/fission_python-*.whl
+```
+
+The Rust dependencies are pinned to a specific Fission commit in `Cargo.toml`.
+The SDK is released independently of Fission core; when updating the engine,
+update the commit hash and engine-version tests together.
 
 ## Highlights
 
@@ -40,28 +76,6 @@ Rust; Python receives structured objects.
   `to_json(indent=...)`.
 - **Cross-format fixtures** — ELF, PE and Mach-O fixtures and CLI golden
   outputs run on every platform without requiring a C compiler.
-
-## Installation
-
-### Development install from source
-
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install maturin pytest
-maturin develop --release
-```
-
-### Build a wheel
-
-```bash
-maturin build --release
-pip install target/wheels/fission_python-*.whl
-```
-
-The Rust dependencies are pinned to a specific Fission commit in `Cargo.toml`.
-The SDK is released independently of Fission core; when updating the engine,
-update the commit hash and engine-version tests together.
 
 ## Quick start
 
