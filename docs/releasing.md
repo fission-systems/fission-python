@@ -15,9 +15,13 @@ The project publishes wheels and an sdist through PyPI Trusted Publishing
 - Source distribution (sdist)
 
 Each wheel is installed into a clean virtual environment on its target runner
-and the full test suite is executed against that built wheel before artifacts
-are uploaded or published. The sdist is also installed into a clean venv and
-tested; the main CI workflow repeats this sdist-install test on every change.
+and the test suite is executed against that built wheel before artifacts are
+uploaded or published. Release verification also asserts that no private
+`_test_*` concurrency hook is present, because the `test-hooks` Cargo feature is
+excluded from default builds and published artifacts; the hook-specific
+deterministic tests run in CI's dedicated `test-hooks` build instead. The sdist
+is installed into a clean venv, checked for the same exclusion, and tested; the
+main CI workflow repeats this verification on every change.
 
 ## One-time repository setup
 

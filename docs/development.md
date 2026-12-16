@@ -17,9 +17,15 @@ temporary directory is used.
 python -m venv .venv
 source .venv/bin/activate
 pip install maturin pytest
-maturin develop --release
+maturin develop --release --features test-hooks
 pytest
 ```
+
+Deterministic concurrency tests use private `_native._test_*` hooks that are
+compiled only when the Cargo `test-hooks` feature is enabled. The feature is
+not part of the default build, `[tool.maturin]` features, or release wheels;
+when it is absent those tests are skipped. Plain `maturin develop --release`
+builds the production-feature extension used by published artifacts.
 
 For iterative Rust checks:
 
@@ -103,10 +109,13 @@ python tests/refresh_api_manifest.py
 - `msrv`: `cargo check --locked --all-targets` on Rust 1.95.0
 - `python-quality`: `ruff check`, `ruff format --check`, `mypy` strict, and
   native stub/public API contract tests
+- `test-hooks`: builds the extension with `--features test-hooks` and runs the
+  full Python suite, including deterministic in-flight close/option/gate tests
 - `python`: builds a release wheel with `maturin build --locked`, installs it
   with `pip` into a clean virtual environment, verifies `import fission` and
-  runs `pytest` against the installed wheel on Linux, macOS and Windows for
-  Python 3.9–3.13; uploads the built wheels
+  that no `_test_*` hook is exposed, and runs `pytest` against the installed
+  wheel on Linux, macOS and Windows for Python 3.9–3.13; uploads the built
+  wheels
 - `sdist` / `sdist-install`: builds the source distribution and installs it
   into a clean virtual environment to run the test suite against a source build
 

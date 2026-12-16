@@ -93,7 +93,9 @@ above it), and older snapshots cannot change the gate limit.
 current and peak executing jobs, and `CacheInfo.option_generation` reports the
 config generation. The pool is built without holding the GIL; worker panics are
 caught by the run/join boundary or the PyO3 guard and mapped to
-`InternalError`.
+`InternalError`. Deterministic in-flight concurrency tests use private
+`_native._test_*` hooks compiled only with the Cargo `test-hooks` feature; the
+feature is off by default and is never enabled for release wheels or sdists.
 
 ### Caches and limits
 

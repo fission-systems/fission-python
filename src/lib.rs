@@ -48,18 +48,21 @@ fn parse_address_py(value: &Bound<'_, PyAny>) -> PyResult<u64> {
 }
 
 /// Internal test hook: arm a deterministic block inside decompilation jobs.
+#[cfg(feature = "test-hooks")]
 #[pyfunction]
 fn _test_arm_decompilation_block() {
     decompiler::test_arm_block();
 }
 
 /// Internal test hook: release blocked decompilation jobs.
+#[cfg(feature = "test-hooks")]
 #[pyfunction]
 fn _test_release_decompilation_block() {
     decompiler::test_release_block();
 }
 
 /// Internal test hook: wait until `count` jobs reach the decompilation block.
+#[cfg(feature = "test-hooks")]
 #[pyfunction]
 fn _test_wait_for_decompilation_entry(py: Python<'_>, count: usize, timeout_ms: u64) -> bool {
     py.detach(|| decompiler::test_wait_for_entry(count, timeout_ms))
@@ -111,9 +114,12 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     m.add_function(wrap_pyfunction!(load_binary, m)?)?;
     m.add_function(wrap_pyfunction!(parse_address_py, m)?)?;
-    m.add_function(wrap_pyfunction!(_test_arm_decompilation_block, m)?)?;
-    m.add_function(wrap_pyfunction!(_test_release_decompilation_block, m)?)?;
-    m.add_function(wrap_pyfunction!(_test_wait_for_decompilation_entry, m)?)?;
+    #[cfg(feature = "test-hooks")]
+    {
+        m.add_function(wrap_pyfunction!(_test_arm_decompilation_block, m)?)?;
+        m.add_function(wrap_pyfunction!(_test_release_decompilation_block, m)?)?;
+        m.add_function(wrap_pyfunction!(_test_wait_for_decompilation_entry, m)?)?;
+    }
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(engine_version, m)?)?;
     m.add_function(wrap_pyfunction!(engine_commit, m)?)?;

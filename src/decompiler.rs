@@ -1,6 +1,9 @@
 //! Decompilation and decompilation result objects.
 
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
+#[cfg(feature = "test-hooks")]
+use std::sync::{Condvar, Mutex};
+#[cfg(feature = "test-hooks")]
 use std::time::{Duration, Instant};
 
 use pyo3::prelude::*;
@@ -450,25 +453,33 @@ fn decompile_target(
     })
 }
 
+#[cfg(not(feature = "test-hooks"))]
+fn test_block_enter() {}
+
+#[cfg(feature = "test-hooks")]
 struct TestBlockState {
     blocking: bool,
     released: bool,
     entered: usize,
 }
 
+#[cfg(feature = "test-hooks")]
 static TEST_BLOCK: Mutex<TestBlockState> = Mutex::new(TestBlockState {
     blocking: false,
     released: true,
     entered: 0,
 });
+#[cfg(feature = "test-hooks")]
 static TEST_BLOCK_WAKE: Condvar = Condvar::new();
 
+#[cfg(feature = "test-hooks")]
 fn lock_test_block() -> std::sync::MutexGuard<'static, TestBlockState> {
     TEST_BLOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+#[cfg(feature = "test-hooks")]
 fn test_block_enter() {
     let mut state = lock_test_block();
     if !state.blocking {
@@ -485,6 +496,7 @@ fn test_block_enter() {
 
 /// Internal test hook: block decompilation jobs after they hold a session
 /// permit. Not part of the public Python API.
+#[cfg(feature = "test-hooks")]
 pub(crate) fn test_arm_block() {
     let mut state = lock_test_block();
     state.blocking = true;
@@ -494,6 +506,7 @@ pub(crate) fn test_arm_block() {
 }
 
 /// Internal test hook: release blocked decompilation jobs.
+#[cfg(feature = "test-hooks")]
 pub(crate) fn test_release_block() {
     let mut state = lock_test_block();
     state.blocking = false;
@@ -503,6 +516,7 @@ pub(crate) fn test_release_block() {
 
 /// Internal test hook: wait until at least `count` decompilation jobs reached
 /// the test block or the timeout expires.
+#[cfg(feature = "test-hooks")]
 pub(crate) fn test_wait_for_entry(count: usize, timeout_ms: u64) -> bool {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let mut state = lock_test_block();

@@ -54,6 +54,9 @@ include = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = [
+    "requires_test_hooks: needs a wheel built with the Cargo test-hooks feature",
+]
 
 [tool.ruff]
 line-length = 100

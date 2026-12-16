@@ -21,6 +21,8 @@ default = []
 # Kept for downstream builds that want to compile the Rust test harness without
 # linking a Python extension module.
 extension-module = ["pyo3/extension-module"]
+# Deterministic concurrency test hooks. Never enabled in release wheels.
+test-hooks = []
 
 [dependencies]
 pyo3 = { version = "0.26", features = ["abi3-py39", "macros"] }

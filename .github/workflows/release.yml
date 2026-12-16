@@ -47,6 +47,7 @@ jobs:
           "$PY" -m pip install --upgrade pip pytest
           "$PY" -m pip install --no-index --find-links dist fission-python
           "$PY" -c "import fission; print(fission.__file__); print(fission.version(), fission.engine_version(), fission.engine_commit())"
+          "$PY" -c "import fission._native as native; hooks = [name for name in dir(native) if name.startswith('_test_')]; assert not hooks, f'release wheel exposes test hooks: {hooks}'"
           "$PY" -m pytest -q tests
       - name: Upload wheel
         uses: actions/upload-artifact@v7
@@ -73,6 +74,7 @@ jobs:
           python -m pip install --upgrade pip pytest
           python -m pip install dist/*.tar.gz
           python -c "import fission; print(fission.__file__); print(fission.version(), fission.engine_version(), fission.engine_commit())"
+          python -c "import fission._native as native; hooks = [name for name in dir(native) if name.startswith('_test_')]; assert not hooks, f'sdist build exposes test hooks: {hooks}'"
           python -m pytest -q tests
       - uses: actions/upload-artifact@v7
         with:
