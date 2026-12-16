@@ -7,15 +7,17 @@ The project publishes wheels and an sdist through PyPI Trusted Publishing
 
 `.github/workflows/release.yml` builds:
 
-- Linux x86-64 (`manylinux`, built on `ubuntu-latest`)
-- Linux AArch64 (`manylinux`, built on `ubuntu-latest` with maturin-action)
-- macOS Apple Silicon (`aarch64`, `macos-latest`)
-- macOS Intel (`x86_64`, `macos-15-intel`)
-- Windows x64 (`x86_64`, `windows-latest`)
+- Linux x86-64 (`manylinux`, native `ubuntu-24.04`)
+- Linux AArch64 (`manylinux`, native `ubuntu-24.04-arm`)
+- macOS Apple Silicon (`aarch64`, native `macos-latest`)
+- macOS Intel (`x86_64`, native `macos-15-intel`)
+- Windows x64 (`x86_64`, native `windows-latest`)
 - Source distribution (sdist)
 
-The main CI workflow also installs the sdist into a clean virtual environment
-and runs the test suite against that source build.
+Each wheel is installed into a clean virtual environment on its target runner
+and the full test suite is executed against that built wheel before artifacts
+are uploaded or published. The sdist is also installed into a clean venv and
+tested; the main CI workflow repeats this sdist-install test on every change.
 
 ## One-time repository setup
 

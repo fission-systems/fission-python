@@ -52,15 +52,18 @@ The session splits immutable data from mutable state:
   a cheap `Arc`-backed clone (`OperationSnapshot`) at start and then read the
   binary without holding any session lock. Independent requests on the same
   session therefore run concurrently after the GIL is released.
-- `AnalysisOptions` is guarded by an `RwLock` and copied into the operation
-  snapshot once at start; the lock is never held during analysis.
+- Runtime options and their monotonic generation share one `ConfigState` under
+  an `RwLock`; an operation copies both together once at start. A reader can
+  never pair options from one generation with a generation from another.
+  Unit tests exercise concurrent readers/writers of this boundary.
 - Derived caches (`functions`, `FactStore`, p-code IR, decompilations) live in
   one `Mutex<Caches>` held only for map lookups/insertions, never during
-  decoding or decompilation.
-- A monotonic generation counter guards cache insertion: `set_options`,
-  `clear_cache` and `close` bump the generation while holding the cache lock,
-  so an in-flight result computed with old options cannot populate the new
-  cache. Every operation reflects the single options snapshot it captured.
+  decoding or decompilation. `set_options`, `clear_cache` and `close` take the
+  cache lock and then the config write lock (fixed lock order), update the
+  generation/options together, and clear caches. Cache insertion holds the
+  cache lock while checking the captured generation, so an in-flight result
+  computed with old options cannot populate the new cache. Every operation
+  reflects the single `(generation, options)` snapshot it captured.
 - `close()` sets an atomic closed flag, clears caches and cached metadata,
   bumps the generation, and drops the session's `LoadedBinary` reference.
   In-flight operations keep their temporary cheap binary clone and finish
@@ -75,7 +78,12 @@ a worker count from `FISSION_RUST_DECOMP_WORKERS` or available CPU parallelism
 (clamped 1–64). This avoids creating a fresh native thread per function while
 keeping the CLI's stack budget. Parallel batch decompilation is submitted to
 the same pool, and `AnalysisOptions.max_parallel_decompilations` caps concurrent
-jobs via a condvar permit limiter for memory- or CPU-constrained workloads.
+jobs via a session-wide condvar permit gate for memory- or CPU-constrained
+workloads. The gate is shared by single `decompile()` calls from concurrent
+Python threads and by batch decompilation; `ir()`, `cfg()` and disassembly are
+not limited by this option. Permits are acquired inside pool workers to avoid
+pool-saturation deadlocks. `CacheInfo.active_decompilations` reports currently
+executing jobs, and `CacheInfo.option_generation` reports the config generation.
 The pool is built without holding the GIL; worker panics are caught by the
 run/join boundary or the PyO3 guard and mapped to `InternalError`.
 
@@ -140,8 +148,10 @@ first. `CacheInfo` reports entries, estimated bytes, hit/miss counts and limits.
 
 `Cargo.toml` pins Fission crates to a specific commit (`rev`) and declares
 `rust-version = "1.95"`; CI runs a dedicated MSRV check with Rust 1.95.0 on
-`--locked` dependencies. The linked engine version is exposed at runtime via
-`fission.engine_version()`, while the Python binding version is
+`--locked` dependencies. The linked engine version and full commit are exposed
+at runtime via `fission.engine_version()`/`fission.engine_commit()` and carried
+in `BinaryInfo`; `src/engine.rs` holds the pinned commit constant and a test
+verifies it matches every `rev` in `Cargo.toml`. The Python binding version is
 `fission.version()`. Updating the engine is an explicit change: bump the pinned
-`rev`, update compatibility tests/goldens, and verify the fixture and CLI
-parity suites.
+`rev`, update the engine commit constant, update compatibility tests/goldens,
+and verify the fixture and CLI parity suites.

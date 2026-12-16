@@ -82,9 +82,15 @@ pytest -q tests/test_native_api.py tests/test_public_api.py
 
 `tests/test_native_api.py` parses `python/fission/_native.pyi` and compares it
 with the runtime extension module and its classes. `tests/test_public_api.py`
-compares the public exports and class members with `tests/api_manifest.json`;
-an intentional API change updates that manifest together with the stub, native
-classes, and docs.
+compares public exports, class members, full stub signature text (arguments,
+defaults, annotations, return types) and facade signatures against
+`tests/api_manifest.json`, and checks runtime parameter names/default presence
+against the stub and facade definitions. An intentional API change updates the
+stub/facade and refreshes the manifest with:
+
+```bash
+python tests/refresh_api_manifest.py
+```
 
 ## Packaging and CI
 
@@ -104,8 +110,13 @@ classes, and docs.
 
 `.github/workflows/release.yml` provides TestPyPI/PyPI Trusted Publishing and
 the release wheel matrix (Linux x86-64/AArch64, macOS Intel/Apple Silicon,
-Windows x64) plus sdist. See [`releasing.md`](releasing.md) for the one-time
-Trusted Publisher configuration and release procedure.
+Windows x64) plus sdist. Every release wheel is installed and tested on its
+target runner, and the sdist is installed and tested in a clean venv before any
+publish job runs. See [`releasing.md`](releasing.md) for the one-time Trusted
+Publisher configuration and release procedure.
+`.github/workflows/benchmark.yml` runs a weekly/manual benchmark, keeps a
+cached previous result, compares it with `benchmarks/compare.py`, and uploads
+the result artifacts for release-to-release history.
 
 Wheels are built as `abi3` for Python 3.9+, matching the `pyo3` features in
 `Cargo.toml`.

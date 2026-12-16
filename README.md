@@ -30,9 +30,11 @@ Rust; Python receives structured objects.
   `AnalysisOptions`. Rust panics never unwind into Python and are converted to
   `FissionError` subclasses.
 - **Reusable decompiler worker pool** — a lazily created large-stack pool
-  avoids per-function thread creation, supports
-  `AnalysisOptions.max_parallel_decompilations`, and preserves the CLI's
-  stack budget.
+  avoids per-function thread creation, enforces
+  `AnalysisOptions.max_parallel_decompilations` across the whole session
+  (concurrent single calls and batches), and preserves the CLI's stack budget.
+- **Reproducible research metadata** — `engine_version()`, `engine_commit()`
+  and `BinaryInfo` engine fields identify the exact pinned Fission engine.
 - **Typing support** — includes `py.typed` and `_native.pyi` stubs.
 - **Serialization** — every result object provides `to_dict()` and
   `to_json(indent=...)`.
@@ -227,6 +229,7 @@ FissionError
 | `Binary.decompile_all(limit=None, parallel=None)` | Decompile all discovered functions |
 | `AnalysisOptions` | Runtime analysis options |
 | `LoadOptions` | Load-time options (`no_unpack`) |
+| `fission.engine_version()` / `engine_commit()` | Linked engine version and pinned commit |
 | `fission.parse_address(value)` | Parse an `int`/`"0x..."` address |
 
 Every method that accepts an address supports `int`, a `"0x401000"` string,

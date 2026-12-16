@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes};
@@ -156,6 +156,75 @@ pub(crate) struct OperationSnapshot {
     pub(crate) binary: LoadedBinary,
 }
 
+/// Runtime options and their generation live under one lock so a snapshot can
+/// never observe a new option set with an old generation (or vice versa).
+struct ConfigState {
+    generation: u64,
+    options: AnalysisOptions,
+}
+
+struct GateState {
+    limit: usize,
+    active: usize,
+}
+
+/// Session-wide decompilation concurrency gate. `AnalysisOptions::
+/// max_parallel_decompilations` applies to every decompilation job on the
+/// session (individual calls and parallel batches), not just one batch call.
+struct DecompileGate {
+    state: Mutex<GateState>,
+    wake: Condvar,
+}
+
+impl DecompileGate {
+    fn new(limit: usize) -> Self {
+        Self {
+            state: Mutex::new(GateState {
+                limit: limit.max(1),
+                active: 0,
+            }),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn set_limit(&self, limit: usize) {
+        let mut state = lock(&self.state);
+        let limit = limit.max(1);
+        if state.limit != limit {
+            state.limit = limit;
+            self.wake.notify_all();
+        }
+    }
+
+    fn acquire(&self) -> DecompilePermit<'_> {
+        let mut state = lock(&self.state);
+        while state.active >= state.limit {
+            state = self
+                .wake
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        state.active += 1;
+        DecompilePermit { gate: self }
+    }
+
+    fn active(&self) -> usize {
+        lock(&self.state).active
+    }
+}
+
+pub(crate) struct DecompilePermit<'a> {
+    gate: &'a DecompileGate,
+}
+
+impl Drop for DecompilePermit<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.gate.state);
+        state.active = state.active.saturating_sub(1);
+        self.gate.wake.notify_all();
+    }
+}
+
 /// Immutable binary data plus independently synchronized options and caches.
 pub(crate) struct BinaryInner {
     /// `None` once `close()` has released the session's reference. In-flight
@@ -164,11 +233,11 @@ pub(crate) struct BinaryInner {
     pub(crate) path: String,
     pub(crate) input_size: usize,
     pub(crate) load_options: LoadOptions,
-    generation: AtomicU64,
     closed: AtomicBool,
     info_cache: Mutex<Option<BinaryInfo>>,
-    options: RwLock<AnalysisOptions>,
+    config: RwLock<ConfigState>,
     caches: Mutex<Caches>,
+    decompile_gate: DecompileGate,
 }
 
 impl BinaryInner {
@@ -184,6 +253,8 @@ impl BinaryInner {
     }
 
     /// Capture one `(binary, generation, options)` view at operation start.
+    /// Options and generation are read from the same `ConfigState` lock, so
+    /// their observation is atomic.
     pub(crate) fn snapshot(&self) -> SdkResult<OperationSnapshot> {
         self.ensure_open()?;
         let binary = read_lock(&self.binary).clone().ok_or_else(|| {
@@ -192,8 +263,10 @@ impl BinaryInner {
                 self.path
             ))
         })?;
-        let generation = self.generation.load(Ordering::Acquire);
-        let options = read_lock(&self.options).clone();
+        let (generation, options) = {
+            let config = read_lock(&self.config);
+            (config.generation, config.options.clone())
+        };
         Ok(OperationSnapshot {
             generation,
             options,
@@ -212,12 +285,21 @@ impl BinaryInner {
     }
 
     pub(crate) fn current_options(&self) -> AnalysisOptions {
-        read_lock(&self.options).clone()
+        read_lock(&self.config).options.clone()
     }
 
     pub(crate) fn is_current(&self, generation: u64) -> bool {
-        !self.closed.load(Ordering::Acquire)
-            && self.generation.load(Ordering::Acquire) == generation
+        !self.closed.load(Ordering::Acquire) && read_lock(&self.config).generation == generation
+    }
+
+    /// Configure and acquire the session-wide decompilation gate.
+    pub(crate) fn acquire_decompile_permit(&self, limit: usize) -> DecompilePermit<'_> {
+        self.decompile_gate.set_limit(limit);
+        self.decompile_gate.acquire()
+    }
+
+    pub(crate) fn active_decompilations(&self) -> usize {
+        self.decompile_gate.active()
     }
 
     fn info(&self) -> SdkResult<BinaryInfo> {
@@ -339,8 +421,20 @@ impl BinaryInner {
     }
 
     fn clear_caches(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        lock(&self.caches).clear();
+        // Lock order is always caches -> config to avoid deadlocks with cache
+        // insertion, which also holds the cache lock while checking generation.
+        let mut caches = lock(&self.caches);
+        let mut config = write_lock(&self.config);
+        config.generation = config.generation.saturating_add(1);
+        caches.clear();
+    }
+
+    fn replace_options(&self, options: AnalysisOptions) {
+        let mut caches = lock(&self.caches);
+        let mut config = write_lock(&self.config);
+        config.options = options;
+        config.generation = config.generation.saturating_add(1);
+        caches.clear();
     }
 
     fn close(&self) {
@@ -351,8 +445,9 @@ impl BinaryInner {
     }
 
     fn cache_info(&self) -> CacheInfo {
-        let options = self.current_options();
         let caches = lock(&self.caches);
+        let config = read_lock(&self.config);
+        let active_decompilations = self.active_decompilations();
         CacheInfo {
             closed: self.closed.load(Ordering::Acquire),
             binary_released: read_lock(&self.binary).is_none(),
@@ -367,8 +462,10 @@ impl BinaryInner {
             decompilation_hits: caches.decomp.hits,
             decompilation_misses: caches.decomp.misses,
             estimated_bytes: caches.total_bytes(),
-            max_entries: options.max_cache_entries,
-            max_bytes: options.max_cache_bytes,
+            max_entries: config.options.max_cache_entries,
+            max_bytes: config.options.max_cache_bytes,
+            option_generation: config.generation,
+            active_decompilations,
         }
     }
 }
@@ -412,11 +509,14 @@ impl Binary {
                 path,
                 input_size,
                 load_options,
-                generation: AtomicU64::new(0),
                 closed: AtomicBool::new(false),
                 info_cache: Mutex::new(Some(info)),
-                options: RwLock::new(options),
+                config: RwLock::new(ConfigState {
+                    generation: 0,
+                    options,
+                }),
                 caches: Mutex::new(Caches::default()),
+                decompile_gate: DecompileGate::new(1),
             }),
         }
     }
@@ -540,6 +640,8 @@ fn build_binary_info(
         language,
         compiler,
         unpacked_from,
+        engine_version: crate::engine::FISSION_VERSION.to_string(),
+        engine_commit: crate::engine::ENGINE_COMMIT.to_string(),
         sections,
     }
 }
@@ -834,9 +936,7 @@ impl Binary {
     fn set_options(&self, options: AnalysisOptions) -> PyResult<()> {
         options.validate().map_err(SdkError::into_pyerr)?;
         self.inner.ensure_open().map_err(SdkError::into_pyerr)?;
-        *write_lock(&self.inner.options) = options;
-        self.inner.generation.fetch_add(1, Ordering::AcqRel);
-        lock(&self.inner.caches).clear();
+        self.inner.replace_options(options);
         Ok(())
     }
 
@@ -1232,5 +1332,59 @@ impl Binary {
             architecture_name(&binary).0,
             canonical_view_counts(&binary).functions
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+
+    /// Options and generation share one lock: concurrent readers never observe
+    /// a generation paired with the other generation's option value.
+    #[test]
+    fn config_snapshot_pairs_options_and_generation_atomically() {
+        let initial_options = AnalysisOptions {
+            output_language: "rust".to_string(),
+            ..AnalysisOptions::default()
+        };
+        let config = Arc::new(RwLock::new(ConfigState {
+            generation: 0,
+            options: initial_options,
+        }));
+        let writer = {
+            let config = Arc::clone(&config);
+            thread::spawn(move || {
+                for generation in 1..=50_000u64 {
+                    let mut state = write_lock(&config);
+                    state.generation = generation;
+                    state.options.output_language = if generation.is_multiple_of(2) {
+                        "rust".to_string()
+                    } else {
+                        "c".to_string()
+                    };
+                    drop(state);
+                    thread::yield_now();
+                }
+            })
+        };
+        let reader = {
+            let config = Arc::clone(&config);
+            thread::spawn(move || {
+                for _ in 0..100_000 {
+                    let state = read_lock(&config);
+                    let expected = if state.generation.is_multiple_of(2) {
+                        "rust"
+                    } else {
+                        "c"
+                    };
+                    assert_eq!(state.options.output_language, expected);
+                    drop(state);
+                    thread::yield_now();
+                }
+            })
+        };
+        writer.join().expect("writer thread");
+        reader.join().expect("reader thread");
     }
 }

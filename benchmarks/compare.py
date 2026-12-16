@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Compare two bench_sdk.py JSON outputs and report regressions."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+from typing import Any
+
+
+def _rows(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {row["name"]: row for row in payload.get("rows", [])}
+
+
+def _thread_rows(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {row["name"]: row for row in payload.get("thread_scaling", [])}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("baseline", type=pathlib.Path)
+    parser.add_argument("current", type=pathlib.Path)
+    parser.add_argument("--threshold", type=float, default=0.25)
+    parser.add_argument("--no-fail", action="store_true")
+    args = parser.parse_args()
+
+    baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
+    current = json.loads(args.current.read_text(encoding="utf-8"))
+    print(f"baseline: {baseline.get('binary')} @ {baseline.get('hash')}")
+    print(f"current:  {current.get('binary')} @ {current.get('hash')}")
+    print(
+        f"engine:   {baseline.get('engine_version')} {baseline.get('engine_commit')} -> "
+        f"{current.get('engine_version')} {current.get('engine_commit')}"
+    )
+    regressions: list[str] = []
+    base_rows = _rows(baseline)
+    for name, row in _rows(current).items():
+        base = base_rows.get(name)
+        if not base or row.get("median_sec") is None or base.get("median_sec") is None:
+            continue
+        before = base["median_sec"]
+        after = row["median_sec"]
+        if before <= 0:
+            continue
+        delta = (after - before) / before
+        marker = "REGRESSION" if delta > args.threshold else "ok"
+        print(f"{name:<28} {before:>10.5f}s -> {after:>10.5f}s ({delta * 100:+6.1f}%) {marker}")
+        if delta > args.threshold:
+            regressions.append(name)
+
+    base_threads = _thread_rows(baseline)
+    for name, row in _thread_rows(current).items():
+        base = base_threads.get(name)
+        if not base or not base.get("tasks_per_sec") or not row.get("tasks_per_sec"):
+            continue
+        before = base["tasks_per_sec"]
+        after = row["tasks_per_sec"]
+        delta = (after - before) / before
+        marker = "REGRESSION" if delta < -args.threshold else "ok"
+        print(f"{name:<28} {before:>10.2f}/s -> {after:>10.2f}/s ({delta * 100:+6.1f}%) {marker}")
+        if delta < -args.threshold:
+            regressions.append(name)
+
+    if regressions:
+        print(f"\n{len(regressions)} regression(s) over threshold {args.threshold:.0%}:")
+        for name in regressions:
+            print(f"  - {name}")
+        return 0 if args.no_fail else 1
+    print(f"\nNo regressions over threshold {args.threshold:.0%}.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

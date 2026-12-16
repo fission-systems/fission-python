@@ -54,6 +54,8 @@ from .exceptions import (
 __version__: str = _native.__version__
 ENGINE_VERSION: str = _native.ENGINE_VERSION
 __engine_version__: str = _native.ENGINE_VERSION
+ENGINE_COMMIT: str = _native.ENGINE_COMMIT
+__engine_commit__: str = _native.ENGINE_COMMIT
 
 # An analysis session is a loaded Binary with its caches, options and handles.
 AnalysisSession = Binary
@@ -102,7 +104,13 @@ def engine_version() -> str:
     return _native.engine_version()
 
 
+def engine_commit() -> str:
+    """Return the pinned git commit of the linked Fission Rust engine."""
+    return _native.engine_commit()
+
+
 __all__ = [
+    "ENGINE_COMMIT",
     "ENGINE_VERSION",
     "AnalysisError",
     "AnalysisOptions",
@@ -140,8 +148,10 @@ __all__ = [
     "Symbol",
     "Variable",
     "Varnode",
+    "__engine_commit__",
     "__engine_version__",
     "__version__",
+    "engine_commit",
     "engine_version",
     "load",
     "load_binary",
