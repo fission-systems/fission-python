@@ -163,6 +163,10 @@
       "to_dict",
       "to_json"
     ],
+    "CancellationToken": [
+      "cancel",
+      "is_cancelled"
+    ],
     "CancelledError": [],
     "ControlFlowGraph": [
       "address",
@@ -361,6 +365,7 @@
     "BinaryLoadError",
     "CFGEdge",
     "CacheInfo",
+    "CancellationToken",
     "CancelledError",
     "ControlFlowGraph",
     "Decompilation",
@@ -449,9 +454,9 @@
         "cfg": "def cfg(self, address: int | str | Any, model: str | None = None) -> ControlFlowGraph: ...",
         "clear_cache": "def clear_cache(self) -> None: ...",
         "close": "def close(self) -> None: ...",
-        "decompile": "def decompile( self, address: int | str | Any | None = None, name: str | None = None, ) -> Decompilation: ...",
-        "decompile_all": "def decompile_all( self, limit: int | None = None, parallel: bool | None = None, ) -> list[Decompilation]: ...",
-        "decompile_many": "def decompile_many( self, addresses: list[int | str | Any], parallel: bool | None = None, ) -> list[Decompilation]: ...",
+        "decompile": "def decompile( self, address: int | str | Any | None = None, name: str | None = None, cancellation_token: CancellationToken | None = None, ) -> Decompilation: ...",
+        "decompile_all": "def decompile_all( self, limit: int | None = None, parallel: bool | None = None, cancellation_token: CancellationToken | None = None, ) -> list[Decompilation]: ...",
+        "decompile_many": "def decompile_many( self, addresses: list[int | str | Any], parallel: bool | None = None, cancellation_token: CancellationToken | None = None, ) -> list[Decompilation]: ...",
         "disassemble": "def disassemble( self, address: int | str | Any, count: int | None = None ) -> list[Instruction]: ...",
         "disassemble_function": "def disassemble_function(self, address: int | str | Any) -> list[Instruction]: ...",
         "entry_point": "def entry_point(self) -> int: ...",
@@ -538,6 +543,11 @@
         "attr:peak_active_decompilations": "peak_active_decompilations: int",
         "to_dict": "def to_dict(self) -> dict[str, Any]: ...",
         "to_json": "def to_json(self, indent: int | None = None) -> str: ..."
+      },
+      "CancellationToken": {
+        "__init__": "def __init__(self) -> None: ...",
+        "cancel": "def cancel(self) -> None: ...",
+        "is_cancelled": "def is_cancelled(self) -> bool: ..."
       },
       "CancelledError": {},
       "ControlFlowGraph": {

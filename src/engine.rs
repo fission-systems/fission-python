@@ -8,6 +8,8 @@
 /// Pinned upstream Fission commit (must match the git `rev` in Cargo.toml).
 pub(crate) const ENGINE_COMMIT: &str = "bfcb9488ccfb412b793997202ea73814d2d739b5";
 
+pub(crate) use fission_core::CancellationToken as EngineCancellationToken;
+pub(crate) use fission_core::cancellation::{CancellationReason, with_cancellation_scope};
 pub(crate) use fission_core::resource_roots::require_runtime_resources;
 pub(crate) use fission_core::{
     DISASM_MAX_INSTRUCTION_BYTES, DISASM_MAX_READ_WINDOW, DISASM_READ_WINDOW, FISSION_VERSION,

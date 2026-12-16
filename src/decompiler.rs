@@ -11,10 +11,12 @@ use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use crate::binary::{BinaryInner, OperationSnapshot};
+use crate::cancellation::{check_cancellation, with_optional_cancellation_scope};
 use crate::engine::{
-    FactStore, FunctionInfo, LoadedBinary, RecoveredLineMapping, RecoveredVariable,
-    RustSleighDecompileConfig, canonical_functions_sorted, decompile_with_rust_sleigh_with_facts,
-    is_runtime_wrapper_zero_size, output_language_available, print_prehir_function,
+    EngineCancellationToken, FactStore, FunctionInfo, LoadedBinary, RecoveredLineMapping,
+    RecoveredVariable, RustSleighDecompileConfig, canonical_functions_sorted,
+    decompile_with_rust_sleigh_with_facts, is_runtime_wrapper_zero_size, output_language_available,
+    print_prehir_function,
 };
 use crate::error::{SdkError, SdkResult};
 use crate::types::{AnalysisOptions, json_to_py, serialize_json, value_to_py};
@@ -435,21 +437,51 @@ fn decompile_pool() -> SdkResult<&'static ThreadPool> {
     .map_err(|message| SdkError::Internal(message.clone()))
 }
 
-/// Run one render on the reusable large-stack worker pool and acquire the
-/// session-wide decompilation permit inside the pool worker.
+/// Run one decompilation job on the current pool worker thread. The session
+/// permit is acquired before entering the cancellation scope; waiters check
+/// the token while blocked on the session gate.
+#[allow(clippy::too_many_arguments)]
+fn decompile_target_job(
+    inner: &BinaryInner,
+    binary: &LoadedBinary,
+    facts: &FactStore,
+    options: &AnalysisOptions,
+    cancellation_token: Option<&EngineCancellationToken>,
+    target_address: u64,
+    function_name: &str,
+    size: u64,
+) -> SdkResult<DecompilationData> {
+    let _permit = inner.acquire_decompile_permit(cancellation_token)?;
+    check_cancellation(cancellation_token)?;
+    with_optional_cancellation_scope(cancellation_token, || {
+        decompile_target_inner(binary, facts, options, target_address, function_name, size)
+    })
+}
+
+/// Run one render on the reusable large-stack worker pool.
 #[allow(clippy::too_many_arguments)]
 fn decompile_target(
     inner: &BinaryInner,
     binary: &LoadedBinary,
     facts: &FactStore,
     options: &AnalysisOptions,
+    cancellation_token: Option<&EngineCancellationToken>,
     target_address: u64,
     function_name: &str,
     size: u64,
 ) -> SdkResult<DecompilationData> {
+    let cancellation_token = cancellation_token.cloned();
     decompile_pool()?.install(|| {
-        let _permit = inner.acquire_decompile_permit();
-        decompile_target_inner(binary, facts, options, target_address, function_name, size)
+        decompile_target_job(
+            inner,
+            binary,
+            facts,
+            options,
+            cancellation_token.as_ref(),
+            target_address,
+            function_name,
+            size,
+        )
     })
 }
 
@@ -677,11 +709,14 @@ fn resolve_target(binary: &LoadedBinary, address: u64) -> SdkResult<(u64, String
 pub(crate) fn decompile_one(
     inner: &BinaryInner,
     address: u64,
+    cancellation_token: Option<&EngineCancellationToken>,
 ) -> SdkResult<Arc<DecompilationData>> {
     let snapshot = inner.snapshot()?;
     snapshot.options.validate()?;
+    check_cancellation(cancellation_token)?;
     let (target_address, name, size) = resolve_target(&snapshot.binary, address)?;
     if let Some(cached) = inner.cached_decompilation(target_address, snapshot.generation) {
+        check_cancellation(cancellation_token)?;
         return Ok(cached);
     }
     let facts = inner.facts(
@@ -689,21 +724,26 @@ pub(crate) fn decompile_one(
         false,
         snapshot.generation,
         &snapshot.options,
+        cancellation_token,
     );
+    check_cancellation(cancellation_token)?;
     let data = Arc::new(decompile_target(
         inner,
         &snapshot.binary,
         facts.as_ref(),
         &snapshot.options,
+        cancellation_token,
         target_address,
         &name,
         size,
     )?);
+    check_cancellation(cancellation_token)?;
     inner.store_decompilation(
         target_address,
         Arc::clone(&data),
         snapshot.generation,
         &snapshot.options,
+        cancellation_token,
     );
     Ok(data)
 }
@@ -713,8 +753,10 @@ fn decompile_many_with_snapshot(
     snapshot: &OperationSnapshot,
     addresses: &[u64],
     parallel: Option<bool>,
+    cancellation_token: Option<&EngineCancellationToken>,
 ) -> SdkResult<Vec<Arc<DecompilationData>>> {
     snapshot.options.validate()?;
+    check_cancellation(cancellation_token)?;
     let use_parallel = parallel.unwrap_or(snapshot.options.parallel_decompilation);
 
     enum Job {
@@ -733,6 +775,7 @@ fn decompile_many_with_snapshot(
             }
         })
         .collect::<SdkResult<Vec<_>>>()?;
+    check_cancellation(cancellation_token)?;
 
     let pending = jobs
         .iter()
@@ -750,8 +793,10 @@ fn decompile_many_with_snapshot(
             pending.len() > 1,
             snapshot.generation,
             &snapshot.options,
+            cancellation_token,
         ))
     };
+    check_cancellation(cancellation_token)?;
 
     let computed = if let Some(facts) = &facts {
         if use_parallel && pending.len() > 1 {
@@ -759,11 +804,12 @@ fn decompile_many_with_snapshot(
                 pending
                     .par_iter()
                     .map(|(address, name, size)| {
-                        let _permit = inner.acquire_decompile_permit();
-                        decompile_target_inner(
+                        decompile_target_job(
+                            inner,
                             &snapshot.binary,
                             facts.as_ref(),
                             &snapshot.options,
+                            cancellation_token,
                             *address,
                             name,
                             *size,
@@ -780,6 +826,7 @@ fn decompile_many_with_snapshot(
                         &snapshot.binary,
                         facts.as_ref(),
                         &snapshot.options,
+                        cancellation_token,
                         *address,
                         name,
                         *size,
@@ -791,22 +838,32 @@ fn decompile_many_with_snapshot(
         Vec::new()
     };
 
-    let mut computed = computed.into_iter();
+    // Batch policy: compute and validate every pending result before committing
+    // any of them to the cache. A cancelled or failed batch caches nothing new.
+    let mut pending_results = Vec::with_capacity(pending.len());
+    for result in computed {
+        pending_results.push(Arc::new(result?));
+    }
+    check_cancellation(cancellation_token)?;
+    for data in &pending_results {
+        inner.store_decompilation(
+            data.address,
+            Arc::clone(data),
+            snapshot.generation,
+            &snapshot.options,
+            cancellation_token,
+        );
+    }
+
+    let mut pending_results = pending_results.into_iter();
     let mut results = Vec::with_capacity(jobs.len());
     for job in jobs {
         match job {
             Job::Cached(cached) => results.push(cached),
             Job::Pending(..) => {
-                let data = computed.next().ok_or_else(|| {
+                let data = pending_results.next().ok_or_else(|| {
                     SdkError::Internal("decompilation result accounting mismatch".to_string())
-                })??;
-                let data = Arc::new(data);
-                inner.store_decompilation(
-                    data.address,
-                    Arc::clone(&data),
-                    snapshot.generation,
-                    &snapshot.options,
-                );
+                })?;
                 results.push(data);
             }
         }
@@ -819,9 +876,10 @@ pub(crate) fn decompile_many(
     inner: &BinaryInner,
     addresses: &[u64],
     parallel: Option<bool>,
+    cancellation_token: Option<&EngineCancellationToken>,
 ) -> SdkResult<Vec<Arc<DecompilationData>>> {
     let snapshot = inner.snapshot()?;
-    decompile_many_with_snapshot(inner, &snapshot, addresses, parallel)
+    decompile_many_with_snapshot(inner, &snapshot, addresses, parallel, cancellation_token)
 }
 
 /// Decompile every discovered function (or up to `limit`).
@@ -829,8 +887,10 @@ pub(crate) fn decompile_all(
     inner: &BinaryInner,
     limit: Option<usize>,
     parallel: Option<bool>,
+    cancellation_token: Option<&EngineCancellationToken>,
 ) -> SdkResult<Vec<Arc<DecompilationData>>> {
     let snapshot = inner.snapshot()?;
+    check_cancellation(cancellation_token)?;
     let include_nonuser = snapshot.options.include_nonuser_functions;
     let addresses = canonical_functions_sorted(&snapshot.binary)
         .into_iter()
@@ -843,5 +903,36 @@ pub(crate) fn decompile_all(
         .map(|function| function.address)
         .take(limit.unwrap_or(usize::MAX))
         .collect::<Vec<_>>();
-    decompile_many_with_snapshot(inner, &snapshot, &addresses, parallel)
+    decompile_many_with_snapshot(inner, &snapshot, &addresses, parallel, cancellation_token)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_and_cancellation_errors_are_distinct() {
+        let timeout = map_decompilation_error(
+            "nir_timeout: Fission NIR pipeline timed out (decode)".to_string(),
+            Some(250),
+        );
+        assert_eq!(timeout.kind(), "timeout");
+        assert!(matches!(timeout, SdkError::Timeout(_)));
+
+        let cancelled = map_decompilation_error(
+            "nir_cancelled: Fission NIR pipeline cancelled (decode)".to_string(),
+            Some(250),
+        );
+        assert_eq!(cancelled.kind(), "cancelled");
+        assert!(matches!(cancelled, SdkError::Cancelled(_)));
+
+        assert!(matches!(
+            map_decompilation_error("preview_timeout: worker timed out".to_string(), None),
+            SdkError::Timeout(_)
+        ));
+        assert!(matches!(
+            map_decompilation_error("worker cancelled: nir_cancelled".to_string(), None),
+            SdkError::Cancelled(_)
+        ));
+    }
 }
