@@ -9,15 +9,17 @@ use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes};
 
 use crate::analysis::{ControlFlowGraph, FunctionIR, generate_cfg, generate_ir};
+use crate::cancellation::{CancellationToken as PyCancellationToken, check_cancellation};
 use crate::decompiler::{
     Decompilation, DecompilationData, decompile_all as decompile_all_impl, decompile_many,
     decompile_one,
 };
 use crate::disassembler::{disassemble_function as disassemble_function_impl, disassemble_window};
 use crate::engine::{
-    FactStore, FunctionInfo, LoadedBinary, LoaderSymbolKind, PcodeFunction,
-    canonical_functions_sorted, canonical_view_counts, discover_functions_with_runtime,
-    discovered_functions_sorted, require_runtime_resources, unpack_static,
+    EngineCancellationToken, FactStore, FunctionInfo, LoadedBinary, LoaderSymbolKind,
+    PcodeFunction, canonical_functions_sorted, canonical_view_counts,
+    discover_functions_with_runtime, discovered_functions_sorted, require_runtime_resources,
+    unpack_static,
 };
 use crate::error::{SdkError, SdkResult, format_chain, guard};
 use crate::types::{
@@ -244,19 +246,39 @@ impl DecompileGate {
         }
     }
 
+    #[cfg(test)]
     fn acquire(&self) -> DecompilePermit<'_> {
+        self.acquire_cancellable(None)
+            .expect("uncancellable gate acquisition cannot fail")
+    }
+
+    fn acquire_cancellable(
+        &self,
+        cancellation_token: Option<&EngineCancellationToken>,
+    ) -> SdkResult<DecompilePermit<'_>> {
         let mut state = lock(&self.state);
-        while state.active >= state.limit {
-            state = self
-                .wake
-                .wait(state)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            check_cancellation(cancellation_token)?;
+            if state.active < state.limit {
+                state.active += 1;
+                if state.active > state.peak_active {
+                    state.peak_active = state.active;
+                }
+                return Ok(DecompilePermit { gate: self });
+            }
+            if cancellation_token.is_some() {
+                let (next, _) = self
+                    .wake
+                    .wait_timeout(state, std::time::Duration::from_millis(25))
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state = next;
+            } else {
+                state = self
+                    .wake
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
         }
-        state.active += 1;
-        if state.active > state.peak_active {
-            state.peak_active = state.active;
-        }
-        DecompilePermit { gate: self }
     }
 
     fn active(&self) -> usize {
@@ -349,8 +371,11 @@ impl BinaryInner {
 
     /// Acquire the session-wide decompilation gate at the config's current
     /// limit (updated atomically with options by `replace_options`).
-    pub(crate) fn acquire_decompile_permit(&self) -> DecompilePermit<'_> {
-        self.decompile_gate.acquire()
+    pub(crate) fn acquire_decompile_permit(
+        &self,
+        cancellation_token: Option<&EngineCancellationToken>,
+    ) -> SdkResult<DecompilePermit<'_>> {
+        self.decompile_gate.acquire_cancellable(cancellation_token)
     }
 
     pub(crate) fn active_decompilations(&self) -> usize {
@@ -394,6 +419,7 @@ impl BinaryInner {
         scan_signatures: bool,
         generation: u64,
         options: &AnalysisOptions,
+        cancellation_token: Option<&EngineCancellationToken>,
     ) -> Arc<FactStore> {
         if options.cache_facts
             && let Some(cached) = lock(&self.caches).cached_facts(generation, scan_signatures)
@@ -405,9 +431,12 @@ impl BinaryInner {
         } else {
             FactStore::from_binary_without_signature_matches(binary)
         });
-        if options.cache_facts {
+        let cancelled = cancellation_token.is_some_and(EngineCancellationToken::is_cancelled);
+        if options.cache_facts && !cancelled {
             let mut caches = lock(&self.caches);
-            if self.is_current(generation) {
+            if self.is_current(generation)
+                && !cancellation_token.is_some_and(EngineCancellationToken::is_cancelled)
+            {
                 caches.facts = Some(FactsCache {
                     generation,
                     scan_signatures,
@@ -464,13 +493,18 @@ impl BinaryInner {
         data: Arc<DecompilationData>,
         generation: u64,
         options: &AnalysisOptions,
+        cancellation_token: Option<&EngineCancellationToken>,
     ) {
-        if !options.cache_decompilation {
+        if !options.cache_decompilation
+            || cancellation_token.is_some_and(EngineCancellationToken::is_cancelled)
+        {
             return;
         }
         let bytes = data.estimated_bytes();
         let mut caches = lock(&self.caches);
-        if !self.is_current(generation) {
+        if !self.is_current(generation)
+            || cancellation_token.is_some_and(EngineCancellationToken::is_cancelled)
+        {
             return;
         }
         let remaining = options
@@ -1253,13 +1287,15 @@ impl Binary {
     }
 
     /// Decompile one function, by address or exact function name.
-    #[pyo3(signature = (address=None, name=None))]
+    #[pyo3(signature = (address=None, name=None, cancellation_token=None))]
     fn decompile(
         &self,
         py: Python<'_>,
         address: Option<&Bound<'_, PyAny>>,
         name: Option<String>,
+        cancellation_token: Option<PyRef<'_, PyCancellationToken>>,
     ) -> PyResult<Decompilation> {
+        let cancellation_token = cancellation_token.map(|token| token.inner.clone());
         let mut address_value: Option<u64> = None;
         let mut name = name;
         if let Some(value) = address {
@@ -1289,20 +1325,22 @@ impl Binary {
                     (None, Some(name)) => resolve_function_name(&self.inner, &name)?,
                     (None, None) => unreachable!("validated above"),
                 };
-                decompile_one(&self.inner, address)
+                decompile_one(&self.inner, address, cancellation_token.as_ref())
             })
         })?;
         Ok(Decompilation::new(data))
     }
 
     /// Decompile a list of addresses (or names), preserving request order.
-    #[pyo3(signature = (addresses, parallel=None))]
+    #[pyo3(signature = (addresses, parallel=None, cancellation_token=None))]
     fn decompile_many(
         &self,
         py: Python<'_>,
         addresses: Vec<Py<PyAny>>,
         parallel: Option<bool>,
+        cancellation_token: Option<PyRef<'_, PyCancellationToken>>,
     ) -> PyResult<Vec<Py<Decompilation>>> {
+        let cancellation_token = cancellation_token.map(|token| token.inner.clone());
         let mut resolved = Vec::with_capacity(addresses.len());
         let mut names = Vec::new();
         for item in &addresses {
@@ -1335,7 +1373,12 @@ impl Binary {
                         }
                     }
                 }
-                decompile_many(&self.inner, &address_list, parallel)
+                decompile_many(
+                    &self.inner,
+                    &address_list,
+                    parallel,
+                    cancellation_token.as_ref(),
+                )
             })
         })?;
         data.into_iter()
@@ -1344,16 +1387,18 @@ impl Binary {
     }
 
     /// Decompile every discovered function, optionally limited and serial.
-    #[pyo3(signature = (limit=None, parallel=None))]
+    #[pyo3(signature = (limit=None, parallel=None, cancellation_token=None))]
     fn decompile_all(
         &self,
         py: Python<'_>,
         limit: Option<usize>,
         parallel: Option<bool>,
+        cancellation_token: Option<PyRef<'_, PyCancellationToken>>,
     ) -> PyResult<Vec<Py<Decompilation>>> {
+        let cancellation_token = cancellation_token.map(|token| token.inner.clone());
         let data = py.detach(|| {
             guard("Binary.decompile_all", || {
-                decompile_all_impl(&self.inner, limit, parallel)
+                decompile_all_impl(&self.inner, limit, parallel, cancellation_token.as_ref())
             })
         })?;
         data.into_iter()

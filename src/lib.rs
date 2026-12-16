@@ -12,6 +12,7 @@ use pyo3::prelude::*;
 
 pub mod analysis;
 pub mod binary;
+pub mod cancellation;
 pub mod decompiler;
 pub mod disassembler;
 mod engine;
@@ -94,6 +95,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<binary::FunctionIterator>()?;
     m.add_class::<LoadOptions>()?;
     m.add_class::<AnalysisOptions>()?;
+    m.add_class::<cancellation::CancellationToken>()?;
     m.add_class::<types::BinaryInfo>()?;
     m.add_class::<types::Section>()?;
     m.add_class::<types::Function>()?;

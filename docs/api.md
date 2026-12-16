@@ -65,9 +65,9 @@ caches — the analysis session. Handles can be shared across threads.
 | `symbols()` | `list[Symbol]` | Loader/global/IAT symbols |
 | `disassemble(address, count=None)` | `list[Instruction]` | Decode `count` instructions |
 | `disassemble_function(address)` | `list[Instruction]` | Disassemble a whole function |
-| `decompile(address=None, name=None)` | `Decompilation` | Decompile one function |
-| `decompile_many(addresses, parallel=None)` | `list[Decompilation]` | Order-preserving batch decompile |
-| `decompile_all(limit=None, parallel=None)` | `list[Decompilation]` | Decompile discovered functions |
+| `decompile(address=None, name=None, cancellation_token=None)` | `Decompilation` | Decompile one function |
+| `decompile_many(addresses, parallel=None, cancellation_token=None)` | `list[Decompilation]` | Order-preserving batch decompile |
+| `decompile_all(limit=None, parallel=None, cancellation_token=None)` | `list[Decompilation]` | Decompile discovered functions |
 | `ir(address)` | `FunctionIR` | P-code IR |
 | `cfg(address, model=None)` | `ControlFlowGraph` | CFG (`structuring` default, `builder` supported) |
 
@@ -110,6 +110,43 @@ and `to_json(indent=None)`.
 decompilation jobs currently executing on the session (including concurrent
 Python calls); `peak_active_decompilations` is the highest simultaneous count
 observed in the session.
+
+## `CancellationToken`
+
+A thread-safe cooperative cancellation token that can be shared between Python
+threads and passed to `decompile()`, `decompile_many()`, or `decompile_all()`:
+
+```python
+import threading
+import fission
+
+token = fission.CancellationToken()
+binary = fission.load("sample.elf")
+
+def cancel_later() -> None:
+    token.cancel()
+
+threading.Thread(target=cancel_later).start()
+result = binary.decompile(address, cancellation_token=token)
+```
+
+- `cancel()` requests cancellation; it is idempotent and may be called from
+  another Python thread while analysis is running with the GIL released.
+- `is_cancelled()` returns whether cancellation has been requested.
+- Cancellation reaches Fission's Rust decompilation stages through the linked
+  cancellation scope; a cancelled operation raises `CancelledError`.
+- A pre-cancelled token raises `CancelledError` before consulting or populating
+  caches. Cancelled results are never inserted into the decompilation cache.
+- Batch cancellation policy: pending batch results are validated together
+  before cache insertion. If cancellation or any decompilation error occurs,
+  the call raises and caches none of the newly computed batch results; entries
+  cached by earlier successful calls remain available.
+- Cancellation and timeout are distinct: cancellation raises `CancelledError`
+  (`AnalysisError` subclass), while `decompile_timeout_ms` raises
+  `AnalysisTimeoutError` (`DecompilationError` subclass).
+- Cancellation does not close the session; the same `Binary` remains usable
+  for subsequent operations. `close()` remains independent and does not cancel
+  in-flight work.
 
 ## `AnalysisOptions`
 

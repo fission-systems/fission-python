@@ -69,6 +69,10 @@ update the commit hash and engine-version tests together.
   avoids per-function thread creation, enforces
   `AnalysisOptions.max_parallel_decompilations` across the whole session
   (concurrent single calls and batches), and preserves the CLI's stack budget.
+- **Cooperative cancellation** — pass a thread-safe `CancellationToken` to
+  `decompile()`, `decompile_many()`, or `decompile_all()`. Cancellation reaches
+  the Rust pipeline while the GIL is released, raises `CancelledError`, and
+  never inserts cancelled results into the cache.
 - **Reproducible research metadata** — `engine_version()`, `engine_commit()`
   and `BinaryInfo` engine fields identify the exact pinned Fission engine.
 - **Typing support** — includes `py.typed` and `_native.pyi` stubs.
@@ -238,9 +242,10 @@ FissionError
 | `Binary.disassemble_function(address)` | Disassemble a whole function |
 | `Binary.ir(address)` | `FunctionIR` (p-code basic blocks/operations) |
 | `Binary.cfg(address, model=None)` | `ControlFlowGraph` (`structuring`/`builder`) |
-| `Binary.decompile(address=None, name=None)` | `Decompilation` |
-| `Binary.decompile_many(addresses)` | Decompile a list of addresses/names |
-| `Binary.decompile_all(limit=None, parallel=None)` | Decompile all discovered functions |
+| `Binary.decompile(address=None, name=None, cancellation_token=None)` | `Decompilation` |
+| `Binary.decompile_many(addresses, cancellation_token=None)` | Decompile a list of addresses/names |
+| `Binary.decompile_all(limit=None, parallel=None, cancellation_token=None)` | Decompile all discovered functions |
+| `CancellationToken` | Thread-safe cooperative cancellation token |
 | `AnalysisOptions` | Runtime analysis options |
 | `LoadOptions` | Load-time options (`no_unpack`) |
 | `fission.engine_version()` / `engine_commit()` | Linked engine version and pinned commit |

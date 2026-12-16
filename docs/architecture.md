@@ -97,6 +97,26 @@ caught by the run/join boundary or the PyO3 guard and mapped to
 `_native._test_*` hooks compiled only with the Cargo `test-hooks` feature; the
 feature is off by default and is never enabled for release wheels or sdists.
 
+### Cooperative cancellation
+
+`CancellationToken` wraps Fission Core's thread-safe cancellation token. A
+Python caller passes it to `decompile()`, `decompile_many()`, or
+`decompile_all()`. Inside each pool worker, `src/decompiler.rs` binds the token
+to Fission's thread-local cancellation scope before invoking the Rust
+decompiler; Fission's decode, NIR, worker-poll and render checkpoints observe
+the signal and return a `nir_cancelled` failure that maps to
+`CancelledError`. Timeout deadlines use the same scope as a separate
+`CancellationReason::TimedOut` and map to `AnalysisTimeoutError`.
+
+Python threads can call `token.cancel()` while a worker is running because the
+PyO3 boundary releases the GIL during analysis. A cancellation token is
+checked before work starts, before cache lookup/insertion and while waiting for
+the session decompilation gate. Single results and batch results from a
+cancelled or failed call are not inserted into caches; batch calls validate all
+pending results before committing any new cache entries, preserving entries
+from earlier successful calls. Cancellation does not close the session and is
+separate from `close()`'s in-flight completion policy.
+
 ### Caches and limits
 
 | Cache | Key | Controlled by |
